@@ -6,12 +6,17 @@ import { ComponentEditor } from './ComponentEditor'
 import { PrefabPalette } from './PrefabPalette'
 import { SpriteManager } from './SpriteManager'
 import { SceneHierarchy } from './SceneHierarchy'
+import { SceneSettings } from './SceneSettings'
 import { TriggerEditor } from './TriggerEditor'
 import { DialogEditor } from './DialogEditor'
 import { VNOverlay } from './VNOverlay'
 import { PLAYER_TYPE, COLLECTIBLE_TYPE } from './types'
-import { runSystems, setupInput, initSystems, destroySystems } from './systems'
-import { initTriggerSystem, runTriggerSystem } from './triggerSystem'
+import { FIXED_DT, runSystems, setupInput } from './systems'
+import { runPointerSystem } from './pointer'
+import { advanceClock } from './clock'
+import { useSceneStore } from './sceneConfig'
+import { runTriggerSystem } from './triggerSystem'
+import { applySceneChange, consumeSceneChangeRequest, consumeStopRunRequest, startRun, stopRun } from './runLifecycle'
 import { useECS, COMPONENT_DEFAULTS } from './ecs'
 import { useTriggerStore } from './triggers'
 import { useVNStore } from './vnStore'
@@ -22,6 +27,9 @@ import {
 
 const SIDEBAR_BG = '#12121e'
 const SIDEBAR_BORDER = '#1e1e30'
+const FIXED_DT_SECONDS = FIXED_DT
+const MAX_FRAME_TIME_SECONDS = 0.25
+const MAX_SIM_STEPS_PER_FRAME = 5
 
 const sidebarStyle = (side: 'left' | 'right'): React.CSSProperties => ({
   position: 'absolute',
@@ -46,15 +54,68 @@ export function GameUI() {
   const rafRef = useRef<number>(0)
   const runningRef = useRef(false)
   const snapshotRef = useRef<any>(null) // tldraw snapshot for undo on stop
+  const lastFrameTimeRef = useRef<number | null>(null)
+  const accumulatorRef = useRef(0)
 
   useEffect(() => { setupInput() }, [])
 
-  const gameLoop = useCallback(() => {
-    if (!runningRef.current) return
-    runSystems(editor)
-    runTriggerSystem(editor)
+  const stopGame = useCallback(() => {
+    runningRef.current = false
+    cancelAnimationFrame(rafRef.current)
+    stopRun(editor)
+    accumulatorRef.current = 0
+    lastFrameTimeRef.current = null
+    // Restore shape positions from before play
+    if (snapshotRef.current) {
+      editor.loadSnapshot(snapshotRef.current)
+      snapshotRef.current = null
+    }
+    setMode('edit')
+  }, [editor, setMode])
 
-    // Camera follow — track player
+  const gameLoop = useCallback((timestamp: number) => {
+    if (!runningRef.current) return
+
+    const previous = lastFrameTimeRef.current ?? timestamp
+    lastFrameTimeRef.current = timestamp
+    accumulatorRef.current += Math.min((timestamp - previous) / 1000, MAX_FRAME_TIME_SECONDS)
+
+    let steps = 0
+    while (accumulatorRef.current >= FIXED_DT_SECONDS && steps < MAX_SIM_STEPS_PER_FRAME) {
+      // The simulation clock advances first, so everything run in this step —
+      // systems, cooldowns, timer rules — agrees on what time it is.
+      advanceClock(FIXED_DT_SECONDS)
+      runSystems(editor)
+      // Clicks are drained before rules so a click fired this step is visible
+      // to every rule evaluated in the same step.
+      runPointerSystem(editor)
+      // Triggers run once per simulation step so system-emitted events are observed before the bus drains.
+      runTriggerSystem(editor)
+      steps++
+      accumulatorRef.current -= FIXED_DT_SECONDS
+      if (consumeStopRunRequest()) {
+        stopGame()
+        return
+      }
+      const nextSceneId = consumeSceneChangeRequest()
+      if (nextSceneId) {
+        applySceneChange(editor, nextSceneId)
+        // Drop the accumulator so the new scene does not inherit a backlog of
+        // steps that were owed to the old one.
+        accumulatorRef.current = 0
+        break
+      }
+    }
+    if (steps === MAX_SIM_STEPS_PER_FRAME && accumulatorRef.current >= FIXED_DT_SECONDS) {
+      accumulatorRef.current = 0
+    }
+    // Triggers deliberately run only inside simulation steps, never once per
+    // rendered frame: evaluating them per frame made rule timing, cooldowns and
+    // `once` latches depend on the monitor's refresh rate. Nothing is lost by
+    // skipping a step-less frame, because only systems and triggers can queue a
+    // stop or scene change, and both run exclusively inside a step.
+
+    // Camera follow — track player once per rendered frame.
     const entities = useECS.getState().entities
     for (const [id, c] of Object.entries(entities)) {
       if (c.input) {
@@ -69,21 +130,8 @@ export function GameUI() {
       }
     }
 
-    // Check if triggers requested game stop
-    if ((window as any).__triggerStopGame) {
-      runningRef.current = false
-      cancelAnimationFrame(rafRef.current)
-      destroySystems()
-      // Restore snapshot
-      if (snapshotRef.current) {
-        editor.loadSnapshot(snapshotRef.current)
-        snapshotRef.current = null
-      }
-      setMode('edit')
-      return
-    }
     rafRef.current = requestAnimationFrame(gameLoop)
-  }, [editor, setMode])
+  }, [editor, stopGame])
 
   const startGame = useCallback(() => {
     const store = useECS.getState()
@@ -91,51 +139,48 @@ export function GameUI() {
     // Snapshot for undo on stop
     snapshotRef.current = editor.getSnapshot()
 
-    const players = editor.getCurrentPageShapes().filter((s) => s.type === PLAYER_TYPE)
-    let playerId: string
-    if (players.length === 0) {
-      editor.createShape({ type: PLAYER_TYPE, x: 100, y: 200 })
-      playerId = editor.getCurrentPageShapes().find((s) => s.type === PLAYER_TYPE)!.id
-    } else {
-      playerId = players[0].id
-      editor.updateShape({ id: players[0].id, type: PLAYER_TYPE, x: 100, y: 200 })
+    // Autoregistration is specific to the continuous-2D model: it invents a
+    // player and makes every geo shape solid so a level drawn on a blank canvas
+    // is immediately playable. In a scene with no spatial model none of that
+    // applies — a clicker or VN has no player to spawn and nothing to collide
+    // with, and spawning one would drag the camera away from the scene.
+    const space = useSceneStore.getState().getSceneConfig(editor.getCurrentPageId()).space
+
+    if (space === 'continuous2d') {
+      const players = editor.getCurrentPageShapes().filter((s) => s.type === PLAYER_TYPE)
+      let playerId: string
+      if (players.length === 0) {
+        editor.createShape({ type: PLAYER_TYPE, x: 100, y: 200 })
+        playerId = editor.getCurrentPageShapes().find((s) => s.type === PLAYER_TYPE)!.id
+      } else {
+        playerId = players[0].id
+        editor.updateShape({ id: players[0].id, type: PLAYER_TYPE, x: 100, y: 200 })
+      }
+
+      store.setComponents(playerId, {
+        velocity: COMPONENT_DEFAULTS.velocity(),
+        gravity: COMPONENT_DEFAULTS.gravity(),
+        input: COMPONENT_DEFAULTS.input(),
+      })
+
+      const shapes = editor.getCurrentPageShapes()
+      for (const shape of shapes) {
+        if ((shape.type === 'geo' || shape.type === 'frame') && !store.entities[shape.id]) {
+          store.setComponents(shape.id, { solid: COMPONENT_DEFAULTS.solid() })
+        }
+        if (shape.type === COLLECTIBLE_TYPE && !store.entities[shape.id]) {
+          store.setComponents(shape.id, { collectible: COMPONENT_DEFAULTS.collectible() })
+        }
+      }
     }
 
-    store.setComponents(playerId, {
-      velocity: COMPONENT_DEFAULTS.velocity(),
-      gravity: COMPONENT_DEFAULTS.gravity(),
-      input: COMPONENT_DEFAULTS.input(),
-    })
-
-    const shapes = editor.getCurrentPageShapes()
-    for (const shape of shapes) {
-      if ((shape.type === 'geo' || shape.type === 'frame') && !store.entities[shape.id]) {
-        store.setComponents(shape.id, { solid: COMPONENT_DEFAULTS.solid() })
-      }
-      if (shape.type === COLLECTIBLE_TYPE && !store.entities[shape.id]) {
-        store.setComponents(shape.id, { collectible: COMPONENT_DEFAULTS.collectible() })
-      }
-    }
-
-    store.reset()
-    initSystems()
-    initTriggerSystem(editor)
+    startRun(editor)
     setMode('play')
     runningRef.current = true
+    accumulatorRef.current = 0
+    lastFrameTimeRef.current = null
     rafRef.current = requestAnimationFrame(gameLoop)
   }, [editor, gameLoop, setMode])
-
-  const stopGame = useCallback(() => {
-    runningRef.current = false
-    cancelAnimationFrame(rafRef.current)
-    destroySystems()
-    // Restore shape positions from before play
-    if (snapshotRef.current) {
-      editor.loadSnapshot(snapshotRef.current)
-      snapshotRef.current = null
-    }
-    setMode('edit')
-  }, [editor, setMode])
 
   useEffect(() => () => cancelAnimationFrame(rafRef.current), [])
 
@@ -261,7 +306,14 @@ export function GameUI() {
       {/* ─── Left Sidebar (Edit Mode) ─── */}
       {isEdit && leftPanel === 'inspector' && (
         <div style={sidebarStyle('left')}>
-          <SceneHierarchy />
+          <SceneSettings />
+          <div style={{
+            borderTop: `1px solid ${SIDEBAR_BORDER}`,
+            marginTop: 12,
+            paddingTop: 12,
+          }}>
+            <SceneHierarchy />
+          </div>
           <div style={{
             borderTop: `1px solid ${SIDEBAR_BORDER}`,
             marginTop: 12,
