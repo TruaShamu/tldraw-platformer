@@ -1,0 +1,17 @@
+/*
+ * The game toolbar is absolutely positioned across the top of the editor. Left
+ * alone it covers tldraw's own top UI row, which includes the page menu — and
+ * since a scene *is* a tldraw page, that made scenes unreachable: you could not
+ * create, rename or switch one.
+ *
+ * Offsetting tldraw's top row by the toolbar height keeps both usable. The
+ * canvas itself is deliberately not inset, so shapes still occupy the full
+ * viewport and the camera maths is unchanged.
+ */
+:root {
+  --game-toolbar-height: 52px;
+}
+
+.tlui-layout__top {
+  margin-top: var(--game-toolbar-height);
+}
