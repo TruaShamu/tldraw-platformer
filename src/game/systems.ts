@@ -1,4 +1,4 @@
-import type { Editor } from 'tldraw'
+import type { SceneView } from './sceneView'
 import { DEFAULT_SCENE_CONFIG } from './sceneConfig'
 import type { SpaceModel } from './sceneConfig'
 import { getSpacePack } from './packs'
@@ -44,10 +44,10 @@ export function destroySystems() {
   activeSpace = DEFAULT_SCENE_CONFIG.space
 }
 
-export function runSystems(editor: Editor) {
+export function runSystems(view: SceneView) {
   // Scenes with no pack (or the `none` pack) do no per-step work here. Triggers
   // and VN playback still run — the game loop drives those independently.
-  activePack?.run(editor)
+  activePack?.run(view)
 }
 
 /** The space model the currently-built systems were initialised for. */

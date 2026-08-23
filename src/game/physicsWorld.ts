@@ -1,5 +1,5 @@
 import * as p2 from 'p2-es'
-import type { Editor } from 'tldraw'
+import type { SceneView } from './sceneView'
 import { useECS } from './ecs'
 
 // ──────────────────────────────────────────────
@@ -126,27 +126,20 @@ function removeBody(shapeId: string) {
 // Sync ECS entities to p2 bodies
 // ──────────────────────────────────────────────
 
-export function syncEntitiesToPhysics(editor: Editor) {
+export function syncEntitiesToPhysics(view: SceneView) {
   if (!world) return
 
   const entities = useECS.getState().entities
   const activeIds = new Set<string>()
 
-  // Only the current scene's shapes take part in the simulation. `getShape`
-  // resolves across every page, so without this filter an entity authored in
-  // another scene becomes an invisible body in this one — a clicker's buttons
-  // silently walling off the platformer.
-  const inScene = new Set(editor.getCurrentPageShapeIds())
-
   for (const [id, components] of Object.entries(entities)) {
-    if (!inScene.has(id as any)) continue
-    const shape = editor.getShape(id as any)
-    if (!shape) continue
+    // Scene isolation lives in the port: `getTransform` returns undefined for
+    // anything outside this scene, so an entity authored elsewhere can never
+    // become an invisible body here.
+    const t = view.getTransform(id)
+    if (!t) continue
 
-    const geo = editor.getShapeGeometry(shape)
-    const w = geo.bounds.width
-    const h = geo.bounds.height
-
+    const { w, h } = t
     activeIds.add(id)
     const existingBody = bodyMap.get(id)
 
@@ -159,8 +152,8 @@ export function syncEntitiesToPhysics(editor: Editor) {
     if (!existingBody) {
       // Create new body
       const body = createBody(id, {
-        x: shape.x,
-        y: shape.y,
+        x: t.x,
+        y: t.y,
         w, h,
         type: isDynamic ? 'dynamic' : isKinematic ? 'kinematic' : 'static',
         isSensor,
@@ -182,9 +175,9 @@ export function syncEntitiesToPhysics(editor: Editor) {
         body.velocity = [components.velocity.vx, components.velocity.vy]
       }
     } else {
-      // Update static/kinematic body positions from tldraw
+      // Update static/kinematic body positions from the authored transform
       if (existingBody.type === p2.Body.STATIC || existingBody.type === p2.Body.KINEMATIC) {
-        existingBody.position = [shape.x + w / 2, shape.y + h / 2]
+        existingBody.position = [t.x + w / 2, t.y + h / 2]
       }
     }
   }
@@ -198,10 +191,10 @@ export function syncEntitiesToPhysics(editor: Editor) {
 }
 
 // ──────────────────────────────────────────────
-// Step physics and write back to tldraw
+// Step physics and write positions back to the scene
 // ──────────────────────────────────────────────
 
-export function stepPhysics(editor: Editor, dt: number) {
+export function stepPhysics(view: SceneView, dt: number) {
   if (!world) return
 
   world.step(dt, dt, 10)
@@ -212,18 +205,14 @@ export function stepPhysics(editor: Editor, dt: number) {
     const body = bodyMap.get(id)
     if (!body) continue
 
-    const shape = editor.getShape(id as any)
-    if (!shape) continue
+    const t = view.getTransform(id)
+    if (!t) continue
 
-    const geo = editor.getShapeGeometry(shape)
-    const w = geo.bounds.width
-    const h = geo.bounds.height
-
-    // Write p2 positions back to tldraw for dynamic bodies
+    // Write p2 positions back to the scene for dynamic bodies
     if (body.type === p2.Body.DYNAMIC) {
-      const newX = body.position[0] - w / 2
-      const newY = body.position[1] - h / 2
-      editor.updateShape({ id: shape.id, type: shape.type, x: newX, y: newY })
+      const newX = body.position[0] - t.w / 2
+      const newY = body.position[1] - t.h / 2
+      view.setPosition(id, newX, newY)
 
       // Sync velocity back to ECS
       if (components.velocity) {

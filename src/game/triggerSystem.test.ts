@@ -3,14 +3,10 @@ import { useTriggerStore, createDefaultRule } from './triggers'
 import type { TriggerRule } from './triggers'
 import { runTriggerSystem } from './triggerSystem'
 import { useECS } from './ecs'
-import type { Editor } from 'tldraw'
+import { HeadlessSceneView } from './headlessSceneView'
 
-function editorOnPage(pageId: string): Editor {
-  return {
-    getCurrentPageId: () => pageId,
-    getShape: () => undefined,
-    getCurrentPageShapes: () => [],
-  } as unknown as Editor
+function sceneOnPage(pageId: string): HeadlessSceneView {
+  return new HeadlessSceneView(pageId)
 }
 
 function scoringRule(name: string, pageId?: string): TriggerRule {
@@ -40,7 +36,7 @@ describe('runTriggerSystem scene scoping', () => {
   it('skips rules belonging to another scene', () => {
     setRules([scoringRule('a', 'page:a'), scoringRule('b', 'page:b')])
 
-    runTriggerSystem(editorOnPage('page:a'))
+    runTriggerSystem(sceneOnPage('page:a'))
 
     expect(useECS.getState().score).toBe(1)
   })
@@ -48,8 +44,8 @@ describe('runTriggerSystem scene scoping', () => {
   it('runs unscoped rules in any scene', () => {
     setRules([scoringRule('global', undefined)])
 
-    runTriggerSystem(editorOnPage('page:a'))
-    runTriggerSystem(editorOnPage('page:b'))
+    runTriggerSystem(sceneOnPage('page:a'))
+    runTriggerSystem(sceneOnPage('page:b'))
 
     expect(useECS.getState().score).toBe(2)
   })
@@ -61,7 +57,7 @@ describe('runTriggerSystem scene scoping', () => {
       scoringRule('global', undefined),
     ])
 
-    runTriggerSystem(editorOnPage('page:a'))
+    runTriggerSystem(sceneOnPage('page:a'))
 
     expect(useECS.getState().score).toBe(2)
   })
@@ -69,8 +65,9 @@ describe('runTriggerSystem scene scoping', () => {
   it('fires no rules in a scene that owns none', () => {
     setRules([scoringRule('a', 'page:a'), scoringRule('b', 'page:b')])
 
-    runTriggerSystem(editorOnPage('page:c'))
+    runTriggerSystem(sceneOnPage('page:c'))
 
     expect(useECS.getState().score).toBe(0)
   })
 })
+

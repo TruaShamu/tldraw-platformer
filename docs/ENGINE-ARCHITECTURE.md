@@ -746,9 +746,22 @@ per page. Only `space` is enforced today: `none` builds no physics world and ski
 the continuous-2D pipeline entirely, while triggers and VN playback still run.
 Editable via the Scene Settings panel in the Inspector sidebar.
 
-**Testing** — Vitest, 179 tests. Regression tests for tier boundaries, format
+**Testing** — Vitest, 297 tests. Regression tests for tier boundaries, format
 migration and conditional physics are mutation-verified: the bug is temporarily
 reintroduced to confirm the test actually fails.
+
+**`SceneView` — the runtime no longer talks to tldraw.** `physicsWorld`,
+`pointer`, `packs/continuous2d`, `triggerSystem` and `runLifecycle` went from ~40
+`editor.*` calls to zero, against a narrow 13-method port with two adapters
+(`TldrawSceneView`, `HeadlessSceneView`) held to one shared conformance suite.
+`startRun` now works with no DOM at all.
+
+This is the precondition for export, which §3 identifies as the real reason the
+project is an editor with a preview rather than an engine — and it lifts the DOM
+rendering ceiling by making a Pixi renderer a third adapter rather than a
+rewrite. `vnSystem` is knowingly still on `Editor`: it interprets the authoring
+arrow graph live, which has no runtime representation and needs a compile step
+first. See **[docs/SCENEVIEW.md](./SCENEVIEW.md)**.
 
 ### Format
 

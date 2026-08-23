@@ -1,5 +1,5 @@
 import { useEditor } from 'tldraw'
-import { useEffect, useRef, useCallback, useState } from 'react'
+import { useEffect, useRef, useCallback, useState, useMemo } from 'react'
 import { useLayout } from './layoutStore'
 import { HUD } from './HUD'
 import { ComponentEditor } from './ComponentEditor'
@@ -16,6 +16,8 @@ import { runPointerSystem } from './pointer'
 import { advanceClock } from './clock'
 import { useSceneStore } from './sceneConfig'
 import { runTriggerSystem } from './triggerSystem'
+import { TldrawSceneView } from './tldrawSceneView'
+import { setVNAuthoringEditor } from './vnSystem'
 import { applySceneChange, consumeSceneChangeRequest, consumeStopRunRequest, startRun, stopRun } from './runLifecycle'
 import { useECS, COMPONENT_DEFAULTS } from './ecs'
 import { useTriggerStore } from './triggers'
@@ -50,6 +52,10 @@ const sidebarStyle = (side: 'left' | 'right'): React.CSSProperties => ({
 
 export function GameUI() {
   const editor = useEditor()
+  // The runtime talks to the scene through this port, never to the editor
+  // directly. The editor is still used for editor chrome — snapshots, the
+  // authoring UI, and the deferred VN arrow graph.
+  const view = useMemo(() => new TldrawSceneView(editor), [editor])
   const { mode, setMode, leftPanel, rightPanel, toggleLeft, toggleRight } = useLayout()
   const rafRef = useRef<number>(0)
   const runningRef = useRef(false)
@@ -59,10 +65,27 @@ export function GameUI() {
 
   useEffect(() => { setupInput() }, [])
 
+  // Dev-only handle for in-browser verification. The runtime is otherwise a
+  // closed box, which made checking it a matter of reading shape transforms out
+  // of the DOM — brittle, because tldraw reorders those nodes between renders.
+  useEffect(() => {
+    if (!import.meta.env.DEV) return
+    ;(window as any).__game = { view, editor, useECS, useTriggerStore, useSceneStore }
+    return () => { delete (window as any).__game }
+  }, [view, editor])
+
+  // The VN system still interprets the authoring arrow graph, so it needs the
+  // editor. Registering it here keeps that dependency out of the trigger
+  // system. See docs/SCENEVIEW.md §7.
+  useEffect(() => {
+    setVNAuthoringEditor(editor)
+    return () => setVNAuthoringEditor(null)
+  }, [editor])
+
   const stopGame = useCallback(() => {
     runningRef.current = false
     cancelAnimationFrame(rafRef.current)
-    stopRun(editor)
+    stopRun(view)
     accumulatorRef.current = 0
     lastFrameTimeRef.current = null
     // Restore shape positions from before play
@@ -71,7 +94,7 @@ export function GameUI() {
       snapshotRef.current = null
     }
     setMode('edit')
-  }, [editor, setMode])
+  }, [editor, view, setMode])
 
   const gameLoop = useCallback((timestamp: number) => {
     if (!runningRef.current) return
@@ -82,15 +105,20 @@ export function GameUI() {
 
     let steps = 0
     while (accumulatorRef.current >= FIXED_DT_SECONDS && steps < MAX_SIM_STEPS_PER_FRAME) {
-      // The simulation clock advances first, so everything run in this step —
-      // systems, cooldowns, timer rules — agrees on what time it is.
-      advanceClock(FIXED_DT_SECONDS)
-      runSystems(editor)
-      // Clicks are drained before rules so a click fired this step is visible
-      // to every rule evaluated in the same step.
-      runPointerSystem(editor)
-      // Triggers run once per simulation step so system-emitted events are observed before the bus drains.
-      runTriggerSystem(editor)
+      // One batch per simulation step. Runtime writes are not user edits, so
+      // the adapter keeps them out of undo history, and batching gives us a
+      // single place to coalesce them later without touching any caller.
+      view.batch(() => {
+        // The simulation clock advances first, so everything run in this step —
+        // systems, cooldowns, timer rules — agrees on what time it is.
+        advanceClock(FIXED_DT_SECONDS)
+        runSystems(view)
+        // Clicks are drained before rules so a click fired this step is visible
+        // to every rule evaluated in the same step.
+        runPointerSystem(view)
+        // Triggers run once per simulation step so system-emitted events are observed before the bus drains.
+        runTriggerSystem(view)
+      })
       steps++
       accumulatorRef.current -= FIXED_DT_SECONDS
       if (consumeStopRunRequest()) {
@@ -99,7 +127,7 @@ export function GameUI() {
       }
       const nextSceneId = consumeSceneChangeRequest()
       if (nextSceneId) {
-        applySceneChange(editor, nextSceneId)
+        applySceneChange(view, nextSceneId)
         // Drop the accumulator so the new scene does not inherit a backlog of
         // steps that were owed to the old one.
         accumulatorRef.current = 0
@@ -116,22 +144,19 @@ export function GameUI() {
     // stop or scene change, and both run exclusively inside a step.
 
     // Camera follow — track player once per rendered frame.
+    // `entities` is project-global, so an `input` entity may belong to another
+    // scene; keep looking rather than giving up on the first one found.
     const entities = useECS.getState().entities
     for (const [id, c] of Object.entries(entities)) {
-      if (c.input) {
-        const shape = editor.getShape(id as any)
-        if (shape) {
-          const geo = editor.getShapeGeometry(shape)
-          const cx = shape.x + geo.bounds.width / 2
-          const cy = shape.y + geo.bounds.height / 2
-          editor.centerOnPoint({ x: cx, y: cy })
-        }
-        break
-      }
+      if (!c.input) continue
+      const t = view.getTransform(id)
+      if (!t) continue
+      view.setCameraCenter({ x: t.x + t.w / 2, y: t.y + t.h / 2 })
+      break
     }
 
     rafRef.current = requestAnimationFrame(gameLoop)
-  }, [editor, stopGame])
+  }, [view, stopGame])
 
   const startGame = useCallback(() => {
     const store = useECS.getState()
@@ -150,11 +175,10 @@ export function GameUI() {
       const players = editor.getCurrentPageShapes().filter((s) => s.type === PLAYER_TYPE)
       let playerId: string
       if (players.length === 0) {
-        editor.createShape({ type: PLAYER_TYPE, x: 100, y: 200 })
-        playerId = editor.getCurrentPageShapes().find((s) => s.type === PLAYER_TYPE)!.id
+        playerId = view.create({ type: PLAYER_TYPE, x: 100, y: 200 })
       } else {
         playerId = players[0].id
-        editor.updateShape({ id: players[0].id, type: PLAYER_TYPE, x: 100, y: 200 })
+        view.setPosition(playerId, 100, 200)
       }
 
       store.setComponents(playerId, {
@@ -174,13 +198,13 @@ export function GameUI() {
       }
     }
 
-    startRun(editor)
+    startRun(view)
     setMode('play')
     runningRef.current = true
     accumulatorRef.current = 0
     lastFrameTimeRef.current = null
     rafRef.current = requestAnimationFrame(gameLoop)
-  }, [editor, gameLoop, setMode])
+  }, [editor, view, gameLoop, setMode])
 
   useEffect(() => () => cancelAnimationFrame(rafRef.current), [])
 

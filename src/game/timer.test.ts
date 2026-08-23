@@ -3,6 +3,7 @@ import { useTriggerStore, createDefaultRule } from './triggers'
 import type { TriggerRule } from './triggers'
 import { runTriggerSystem, resetTriggerSystemRuntime } from './triggerSystem'
 import { resetClock, advanceClock } from './clock'
+import { HeadlessSceneView } from './headlessSceneView'
 
 // ──────────────────────────────────────────────
 // Timer rules
@@ -14,17 +15,12 @@ import { resetClock, advanceClock } from './clock'
 
 const PAGE = 'page:a'
 
-const editor = {
-  getCurrentPageId: () => PAGE,
-  getCurrentPageShapes: () => [],
-  getShape: () => undefined,
-  updateShape: () => {},
-} as any
+const view = new HeadlessSceneView(PAGE)
 
 /** Advance the clock by `seconds` and run exactly one simulation step. */
 function step(seconds: number) {
   advanceClock(seconds)
-  runTriggerSystem(editor)
+  runTriggerSystem(view)
 }
 
 function addRule(extra: Partial<TriggerRule>) {
@@ -41,7 +37,7 @@ const vars = () => useTriggerStore.getState().gameVars
 describe('timer rules', () => {
   beforeEach(() => {
     resetClock()
-    resetTriggerSystemRuntime(editor)
+    resetTriggerSystemRuntime(view)
     useTriggerStore.setState({ rules: [] })
   })
 
@@ -148,7 +144,7 @@ describe('timer rules', () => {
     expect(vars().n).toBe(3)
 
     resetClock()
-    resetTriggerSystemRuntime(editor)
+    resetTriggerSystemRuntime(view)
     useTriggerStore.getState().setVar('n', 0)
 
     step(0.5)
@@ -157,3 +153,4 @@ describe('timer rules', () => {
     expect(vars().n).toBe(1)
   })
 })
+

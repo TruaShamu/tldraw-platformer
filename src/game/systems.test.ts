@@ -3,18 +3,18 @@ import { initSystems, destroySystems, runSystems, getActiveSpace, getActivePack 
 import { getWorld } from './physicsWorld'
 import { getSpacePack, getRegisteredSpaceModels, registerSpacePack, continuous2dPack } from './packs'
 import { useECS } from './ecs'
-import type { Editor } from 'tldraw'
+import type { SceneView } from './sceneView'
 
 /**
- * runSystems() only reaches the editor once a pack iterates entities, so the
+ * runSystems() only reaches the scene once a pack iterates entities, so the
  * detector needs a registered entity to be meaningful.
  */
-function explodingEditor(): Editor {
+function explodingView(): SceneView {
   return new Proxy({}, {
     get() {
-      throw new Error('the pack touched the editor')
+      throw new Error('the pack touched the scene')
     },
-  }) as unknown as Editor
+  }) as unknown as SceneView
 }
 
 describe('space pack registry', () => {
@@ -80,14 +80,14 @@ describe('dispatcher', () => {
 
   it('does no per-step work in a scene with no spatial model', () => {
     initSystems('none')
-    expect(() => runSystems(explodingEditor())).not.toThrow()
+    expect(() => runSystems(explodingView())).not.toThrow()
   })
 
   // The inverse of the assertion above: proves the detector actually fires, so
   // the skip test cannot pass merely because nothing was there to run.
   it('runs the pack pipeline for continuous2d', () => {
     initSystems('continuous2d')
-    expect(() => runSystems(explodingEditor())).toThrow(/touched the editor/)
+    expect(() => runSystems(explodingView())).toThrow(/touched the scene/)
   })
 
   it('tears the world down on destroy', () => {
@@ -113,7 +113,7 @@ describe('dispatcher', () => {
     initSystems('grid2d' as never)
     expect(getActivePack()).toBeNull()
     expect(warn).toHaveBeenCalled()
-    expect(() => runSystems(explodingEditor())).not.toThrow()
+    expect(() => runSystems(explodingView())).not.toThrow()
 
     warn.mockRestore()
   })
@@ -131,3 +131,4 @@ describe('dispatcher', () => {
     expect(getWorld()).not.toBeNull()
   })
 })
+

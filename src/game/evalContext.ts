@@ -1,4 +1,5 @@
 import type { EvalContext, ExprValue } from './expression'
+import type { SceneView } from './sceneView'
 import { useTriggerStore } from './triggers'
 import { useECS } from './ecs'
 import { simNow } from './clock'
@@ -57,9 +58,9 @@ function getBuiltInVar(name: string): ExprValue | undefined {
     case 'playerY': {
       const player = findPlayer()
       if (!player) return undefined
-      const shape = _editor?.getShape(player.id as any)
-      if (!shape) return undefined
-      return name === 'playerX' ? shape.x : shape.y
+      const t = _view?.getTransform(player.id)
+      if (!t) return undefined
+      return name === 'playerX' ? t.x : t.y
     }
 
     case 'collectiblesTotal': {
@@ -85,11 +86,11 @@ function getBuiltInVar(name: string): ExprValue | undefined {
   }
 }
 
-// The editor is needed for position lookups. Set once when play starts.
-let _editor: any = null
+// The scene view is needed for position lookups. Set once when play starts.
+let _view: SceneView | null = null
 
-export function setExpressionEditor(editor: any) {
-  _editor = editor
+export function setExpressionView(view: SceneView | null) {
+  _view = view
 }
 
 // The event a rule is currently reacting to. Set just before the rule's

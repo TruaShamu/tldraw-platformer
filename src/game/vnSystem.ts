@@ -196,9 +196,29 @@ export function getStartingSceneId(editor: Editor): string | null {
 // VN Runtime API
 // ──────────────────────────────────────────────
 
-export function startVN(editor: Editor) {
-  _sceneGraph = buildSceneGraph(editor)
-  const startId = getStartingSceneId(editor)
+// The VN system is the one runtime file still bound to tldraw. It does not
+// interpret entities, it interprets the *authoring* graph — walking frames via
+// `getSortedChildIdsForParent` and following arrow bindings to find the next
+// node. That structure has no runtime representation, so it cannot be expressed
+// through `SceneView`; the fix is a compile step that turns frames and arrows
+// into plain node/edge data at save time. Until then the editor is registered
+// here rather than threaded through every caller, so the coupling stays in one
+// file instead of spreading back through the trigger system.
+// See docs/SCENEVIEW.md §7.
+let _authoringEditor: Editor | null = null
+
+export function setVNAuthoringEditor(editor: Editor | null) {
+  _authoringEditor = editor
+}
+
+export function startVN(editor?: Editor) {
+  const ed = editor ?? _authoringEditor
+  if (!ed) {
+    console.warn('[vn] no authoring editor registered; VN cannot start')
+    return
+  }
+  _sceneGraph = buildSceneGraph(ed)
+  const startId = getStartingSceneId(ed)
 
   if (!startId || !_sceneGraph.has(startId)) {
     console.warn('No VN scenes found on canvas')
