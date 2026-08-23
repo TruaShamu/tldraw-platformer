@@ -26,8 +26,9 @@ export function VNOverlay() {
   const typewriterRef = useRef<{ startTime: number; fullText: string } | null>(null)
   const rafRef = useRef<number>(0)
 
-  const lineInfo = runtime.playing ? getCurrentLineInfo() : null
-  const sceneInfo = runtime.playing ? getCurrentSceneInfo() : null
+  const lineInfo = runtime.status === 'line' || runtime.status === 'choice' ? getCurrentLineInfo() : null
+  const sceneInfo = runtime.status !== 'idle' ? getCurrentSceneInfo() : null
+  const lineIndex = runtime.status === 'line' || runtime.status === 'choice' ? runtime.lineIndex : 0
 
   // Reset typewriter when line changes
   useEffect(() => {
@@ -59,13 +60,13 @@ export function VNOverlay() {
 
     rafRef.current = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(rafRef.current)
-  }, [lineInfo?.shapeId, runtime.currentLineIndex])
+  }, [lineInfo?.shapeId, lineIndex])
 
   // Handle click — finish typewriter or advance
   const handleClick = () => {
-    if (runtime.waitingForChoice) return
+    if (runtime.status === 'choice') return
 
-    if (runtime.finished) {
+    if (runtime.status === 'finished') {
       stopVN()
       return
     }
@@ -84,10 +85,10 @@ export function VNOverlay() {
     advanceVN()
   }
 
-  if (!runtime.playing) return null
+  if (runtime.status === 'idle') return null
 
   // Show "— End —" when finished
-  if (runtime.finished) {
+  if (runtime.status === 'finished') {
     return (
       <div style={overlayStyle} onClick={handleClick}>
         <div style={bgGradientStyle} />
@@ -112,7 +113,7 @@ export function VNOverlay() {
   const portraitUrl = speaker?.spriteKey ? sprites[speaker.spriteKey] : null
 
   // Get available choices (filtered by conditions, ordered by y-position)
-  const availableChoices: VNTransitionInfo[] = runtime.waitingForChoice
+  const availableChoices: VNTransitionInfo[] = runtime.status === 'choice'
     ? getAvailableTransitions(sceneInfo)
     : []
 
@@ -148,7 +149,7 @@ export function VNOverlay() {
       )}
 
       {/* Choice buttons — uses filtered index, matching availableChoices */}
-      {runtime.waitingForChoice && availableChoices.length > 0 && (
+      {runtime.status === 'choice' && availableChoices.length > 0 && (
         <div style={{
           position: 'absolute', top: '30%', left: '50%',
           transform: 'translateX(-50%)', zIndex: 3002,
@@ -213,7 +214,7 @@ export function VNOverlay() {
         </div>
 
         {/* Click to continue */}
-        {typewriterDone && !runtime.waitingForChoice && (
+        {typewriterDone && runtime.status !== 'choice' && (
           <div style={{
             position: 'absolute', bottom: 10, right: 20,
             color: 'rgba(255,255,255,0.4)', fontSize: 12, fontStyle: 'italic',

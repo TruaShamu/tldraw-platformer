@@ -1,7 +1,7 @@
 import type { Editor } from 'tldraw'
 import { renderPlaintextFromRichText } from 'tldraw'
 import { useECS } from './ecs'
-import { useVNStore } from './vnStore'
+import { getVNRuntimeSceneId, useVNStore } from './vnStore'
 import { useTriggerStore } from './triggers'
 import { signalVNEnterScene, signalVNLineShown, signalVNChoicePicked } from './triggerSystem'
 import { evaluateCondition, evaluate, parseAssignment, interpolate } from './expression'
@@ -35,6 +35,7 @@ export interface VNTransitionInfo {
   order: number        // arrow's y-position for deterministic ordering
   conditions?: string  // expression for conditional visibility
   setVar?: string      // "varName=value" shorthand
+  autoAdvance?: boolean
 }
 
 export interface VNSceneInfo {
@@ -150,14 +151,16 @@ export function buildSceneGraph(editor: Editor): Map<string, VNSceneInfo> {
       const scene = graph.get(startId)!
       const arrowLabel = getArrowText(editor, shape)
       const transComp = comps.vnTransition
+      const explicitLabel = transComp.label || arrowLabel
 
       scene.transitions.push({
         arrowShapeId: shape.id,
         targetSceneId: endId,
-        label: transComp.label || arrowLabel || `Go to ${graph.get(endId)!.name}`,
+        label: explicitLabel || `Go to ${graph.get(endId)!.name}`,
         order: shape.y,
         conditions: transComp.conditions,
         setVar: transComp.setVar,
+        autoAdvance: !explicitLabel,
       })
     }
   }
@@ -202,13 +205,7 @@ export function startVN(editor: Editor) {
     return
   }
 
-  useVNStore.getState().setRuntime({
-    playing: true,
-    currentSceneId: startId,
-    currentLineIndex: 0,
-    waitingForChoice: false,
-    finished: false,
-  })
+  useVNStore.getState().setRuntime({ status: 'line', playing: true, sceneId: startId, lineIndex: 0 })
 
   // Signal for trigger system
   signalVNEnterScene(startId)
@@ -223,46 +220,47 @@ export function stopVN() {
 
 export function advanceVN() {
   const { runtime } = useVNStore.getState()
-  if (!runtime.playing || !runtime.currentSceneId) return
-  if (runtime.waitingForChoice || runtime.finished) return
+  if (runtime.status !== 'line') return
 
-  const scene = _sceneGraph.get(runtime.currentSceneId)
+  const scene = _sceneGraph.get(runtime.sceneId)
   if (!scene) return
 
-  const nextIdx = runtime.currentLineIndex + 1
+  const nextIdx = runtime.lineIndex + 1
 
   if (nextIdx < scene.lines.length) {
-    // Next line in current scene
     useVNStore.getState().setRuntime({
-      currentLineIndex: nextIdx,
+      status: 'line',
+      playing: true,
+      sceneId: runtime.sceneId,
+      lineIndex: nextIdx,
     })
-    signalVNLineShown(runtime.currentSceneId!, nextIdx)
+    signalVNLineShown(runtime.sceneId, nextIdx)
   } else if (scene.transitions.length > 0) {
-    // Filter transitions by conditions
     const available = getAvailableTransitions(scene)
-    if (available.length === 1 && !available[0].label) {
-      // Single unlabeled arrow = auto-advance
+    if (available.length === 1 && available[0].autoAdvance) {
       jumpToScene(available[0].targetSceneId)
     } else if (available.length > 0) {
-      // Show choices
-      useVNStore.getState().setRuntime({ waitingForChoice: true })
+      useVNStore.getState().setRuntime({
+        status: 'choice',
+        playing: true,
+        sceneId: runtime.sceneId,
+        lineIndex: runtime.lineIndex,
+      })
     } else {
-      // All transitions are conditional and none passed — end
-      useVNStore.getState().setRuntime({ finished: true })
-      emit('vn_finished', { sceneId: runtime.currentSceneId, reason: 'no_valid_branch' })
+      useVNStore.getState().setRuntime({ status: 'finished', playing: true, sceneId: runtime.sceneId })
+      emit('vn_finished', { sceneId: runtime.sceneId, reason: 'no_valid_branch' })
     }
   } else {
-    // No transitions — end of story
-    useVNStore.getState().setRuntime({ finished: true })
-    emit('vn_finished', { sceneId: runtime.currentSceneId, reason: 'end_of_story' })
+    useVNStore.getState().setRuntime({ status: 'finished', playing: true, sceneId: runtime.sceneId })
+    emit('vn_finished', { sceneId: runtime.sceneId, reason: 'end_of_story' })
   }
 }
 
 export function selectVNChoice(transitionIndex: number) {
   const { runtime } = useVNStore.getState()
-  if (!runtime.playing || !runtime.currentSceneId || !runtime.waitingForChoice) return
+  if (runtime.status !== 'choice') return
 
-  const scene = _sceneGraph.get(runtime.currentSceneId)
+  const scene = _sceneGraph.get(runtime.sceneId)
   if (!scene) return
 
   const available = getAvailableTransitions(scene)
@@ -294,15 +292,17 @@ export function selectVNChoice(transitionIndex: number) {
 export function jumpToScene(sceneId: string) {
   const scene = _sceneGraph.get(sceneId)
   if (!scene || scene.lines.length === 0) {
-    useVNStore.getState().setRuntime({ finished: true, waitingForChoice: false })
+    const currentRuntime = useVNStore.getState().runtime
+    const finishedSceneId = getVNRuntimeSceneId(currentRuntime) || sceneId
+    useVNStore.getState().setRuntime({ status: 'finished', playing: true, sceneId: finishedSceneId })
     return
   }
 
   useVNStore.getState().setRuntime({
-    currentSceneId: sceneId,
-    currentLineIndex: 0,
-    waitingForChoice: false,
-    finished: false,
+    status: 'line',
+    playing: true,
+    sceneId,
+    lineIndex: 0,
   })
 
   signalVNEnterScene(sceneId)
@@ -330,10 +330,10 @@ export function getAvailableTransitions(scene: VNSceneInfo): VNTransitionInfo[] 
 
 export function getCurrentLineInfo(): VNLineInfo | null {
   const { runtime } = useVNStore.getState()
-  if (!runtime.playing || !runtime.currentSceneId) return null
-  const scene = _sceneGraph.get(runtime.currentSceneId)
+  if (runtime.status !== 'line' && runtime.status !== 'choice') return null
+  const scene = _sceneGraph.get(runtime.sceneId)
   if (!scene) return null
-  const line = scene.lines[runtime.currentLineIndex]
+  const line = scene.lines[runtime.lineIndex]
   if (!line) return null
   // Expand {{ expression }} so dialog can show live values
   return { ...line, text: interpolate(line.text, gameContext) }
@@ -341,6 +341,7 @@ export function getCurrentLineInfo(): VNLineInfo | null {
 
 export function getCurrentSceneInfo(): VNSceneInfo | null {
   const { runtime } = useVNStore.getState()
-  if (!runtime.playing || !runtime.currentSceneId) return null
-  return _sceneGraph.get(runtime.currentSceneId) ?? null
+  const sceneId = getVNRuntimeSceneId(runtime)
+  if (!sceneId) return null
+  return _sceneGraph.get(sceneId) ?? null
 }
