@@ -1,5 +1,8 @@
-// Standalone check of the expression engine.
-// Run: npx tsx src/game/expression.test.ts
+// Expression engine coverage.
+// Previously a standalone `npx tsx` script with a hand-rolled harness that was
+// never wired into a runner. The helpers below now register real Vitest cases,
+// which keeps every assertion below unchanged.
+import { it, expect } from 'vitest'
 import {
   evaluate, evaluateCondition, validate, interpolate,
   parseAssignment, referencedVars, toBool, toNum,
@@ -17,28 +20,24 @@ const vars: Record<string, any> = {
 
 const ctx: EvalContext = { get: (n) => vars[n] }
 
-let pass = 0
-let fail = 0
-
 function check(expr: string, expected: unknown) {
-  const { value, error } = evaluate(expr, ctx)
-  const ok = error === null && String(value) === String(expected)
-  if (ok) { pass++; return }
-  fail++
-  console.log(`FAIL  ${expr}\n      expected ${expected}, got ${error ? `error: ${error}` : value}`)
+  it(`evaluates ${expr}`, () => {
+    const { value, error } = evaluate(expr, ctx)
+    expect(error).toBeNull()
+    expect(String(value)).toBe(String(expected))
+  })
 }
 
 function checkError(expr: string) {
-  const { error } = evaluate(expr, ctx)
-  if (error) { pass++; return }
-  fail++
-  console.log(`FAIL  ${expr}\n      expected a parse error, got none`)
+  it(`reports a parse error for ${expr}`, () => {
+    expect(evaluate(expr, ctx).error).not.toBeNull()
+  })
 }
 
 function assert(label: string, actual: unknown, expected: unknown) {
-  if (String(actual) === String(expected)) { pass++; return }
-  fail++
-  console.log(`FAIL  ${label}\n      expected ${expected}, got ${actual}`)
+  it(label, () => {
+    expect(String(actual)).toBe(String(expected))
+  })
 }
 
 // ── Literals ──
@@ -191,6 +190,3 @@ assert('window is undefined var', evaluate('window', ctx).value, undefined)
 // "score.foo = 1" parses as the comparison "score.foo == 1", not a write.
 assert('no property write', evaluate('score.foo = 1', ctx).value, false)
 assert('vars unchanged after that', vars.score, 12)
-
-console.log(`\n${pass} passed, ${fail} failed`)
-if (fail > 0) (globalThis as any).process?.exit(1)

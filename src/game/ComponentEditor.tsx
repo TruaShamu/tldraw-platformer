@@ -1,14 +1,20 @@
 import { useEditor } from 'tldraw'
 import { useEffect, useState } from 'react'
 import { useECS, COMPONENT_LABELS, COMPONENT_DEFAULTS } from './ecs'
-import type { ComponentName, Components, PatrolComponent, SpriteComponent, HealthComponent, LabelComponent } from './ecs'
+import type { ComponentName, PatrolComponent, SpriteComponent, HealthComponent } from './ecs'
+import { COMPONENT_REGISTRY, getAddableComponents } from './componentRegistry'
+import type { FieldSpec } from './componentRegistry'
 import { useSpriteStore } from './spriteStore'
 
-const ALL_COMPONENTS: ComponentName[] = [
-  'label', 'velocity', 'gravity', 'input', 'solid', 'patrol',
-  'deadly', 'collectible', 'gate', 'animated', 'pushable',
-  'shooter', 'projectile', 'sprite', 'health', 'respawnPoint',
-]
+/**
+ * Components whose UI can't be expressed as a flat field list. Everything else
+ * is rendered generically from its registry `fields` schema.
+ */
+const CUSTOM_EDITORS: Partial<Record<ComponentName, (id: string, value: any) => React.ReactNode>> = {
+  patrol: (id, value) => <PatrolEditor id={id} patrol={value as PatrolComponent} />,
+  sprite: (id, value) => <SpriteEditor id={id} sprite={value as SpriteComponent} />,
+  health: (id, value) => <HealthEditor id={id} health={value as HealthComponent} />,
+}
 
 export function ComponentEditor({ inline }: { inline?: boolean } = {}) {
   const editor = useEditor()
@@ -35,21 +41,10 @@ export function ComponentEditor({ inline }: { inline?: boolean } = {}) {
   const components = selectedId ? entities[selectedId] || {} : null
   const shape = selectedId ? editor.getShape(selectedId as any) : null
 
-  // Init patrol points from shape position
+  // Components may seed themselves from the shape's position (see registry onAdd).
   const handleAddComponent = (name: ComponentName) => {
     if (!selectedId || !shape) return
-    addComponent(selectedId, name)
-
-    // Set patrol anchor to current shape position
-    if (name === 'patrol') {
-      const ent = useECS.getState().entities[selectedId]
-      if (ent?.patrol) {
-        ent.patrol.ax = shape.x
-        ent.patrol.ay = shape.y
-        ent.patrol.bx = shape.x + 200
-        ent.patrol.by = shape.y
-      }
-    }
+    addComponent(selectedId, name, { shapeX: shape.x, shapeY: shape.y })
   }
 
   const tagStyle = (active: boolean): React.CSSProperties => ({
@@ -166,7 +161,7 @@ export function ComponentEditor({ inline }: { inline?: boolean } = {}) {
           <div>
             <div style={{ color: '#888', fontSize: 10, marginBottom: 4 }}>ADD</div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-              {ALL_COMPONENTS.filter((n) => !components?.[n]).map((name) => {
+              {getAddableComponents(shape.type).filter((n) => !components?.[n]).map((name) => {
                 const info = COMPONENT_LABELS[name]
                 return (
                   <span
@@ -182,37 +177,18 @@ export function ComponentEditor({ inline }: { inline?: boolean } = {}) {
             </div>
           </div>
 
-          {/* Patrol config */}
-          {components?.patrol && (
-            <div style={{ marginTop: 10, padding: 8, background: 'rgba(255,255,255,0.03)', borderRadius: 6 }}>
-              <div style={{ color: '#888', fontSize: 10, marginBottom: 4 }}>🔄 PATROL CONFIG</div>
-              <PatrolEditor id={selectedId} patrol={components.patrol} />
-            </div>
-          )}
-
-          {/* Sprite config */}
-          {components?.sprite && (
-            <div style={{ marginTop: 10, padding: 8, background: 'rgba(255,255,255,0.03)', borderRadius: 6 }}>
-              <div style={{ color: '#888', fontSize: 10, marginBottom: 4 }}>🖼️ SPRITE</div>
-              <SpriteEditor id={selectedId} sprite={components.sprite} />
-            </div>
-          )}
-
-          {/* Label config */}
-          {components?.label && (
-            <div style={{ marginTop: 10, padding: 8, background: 'rgba(255,255,255,0.03)', borderRadius: 6 }}>
-              <div style={{ color: '#888', fontSize: 10, marginBottom: 4 }}>🏷️ LABEL</div>
-              <LabelEditor id={selectedId} label={components.label} />
-            </div>
-          )}
-
-          {/* Health config */}
-          {components?.health && (
-            <div style={{ marginTop: 10, padding: 8, background: 'rgba(255,255,255,0.03)', borderRadius: 6 }}>
-              <div style={{ color: '#888', fontSize: 10, marginBottom: 4 }}>❤️ HEALTH</div>
-              <HealthEditor id={selectedId} health={components.health} />
-            </div>
-          )}
+          {/* Per-component config — driven by the registry, so every component
+              with a field schema gets an editor without touching this file. */}
+          {(Object.keys(components || {}) as ComponentName[])
+            .filter((name) => COMPONENT_REGISTRY[name])
+            .map((name) => (
+              <ComponentConfigPanel
+                key={name}
+                id={selectedId}
+                name={name}
+                value={components![name]}
+              />
+            ))}
 
           {/* Quick presets */}
           <div style={{ marginTop: 10, borderTop: '1px solid #2a2a3e', paddingTop: 8 }}>
@@ -388,24 +364,117 @@ function SpriteEditor({ id, sprite }: { id: string; sprite: SpriteComponent }) {
   )
 }
 
-function LabelEditor({ id, label }: { id: string; label: LabelComponent }) {
+// ──────────────────────────────────────────────
+// Generic, schema-driven component config
+// ──────────────────────────────────────────────
+
+const fieldInputStyle: React.CSSProperties = {
+  background: '#111', border: '1px solid #333', color: '#e0e0e0',
+  padding: '2px 4px', borderRadius: 3, fontSize: 10, fontFamily: 'monospace',
+}
+
+function ComponentConfigPanel({ id, name, value }: { id: string; name: ComponentName; value: any }) {
+  const def = COMPONENT_REGISTRY[name]
+  const custom = CUSTOM_EDITORS[name]
+  const fields = def.fields ?? []
+
+  // Nothing to configure — pure runtime state or a marker component.
+  if (!custom && fields.length === 0) return null
+
+  return (
+    <div style={{ marginTop: 10, padding: 8, background: 'rgba(255,255,255,0.03)', borderRadius: 6 }}>
+      <div style={{ color: '#888', fontSize: 10, marginBottom: 4 }}>
+        {def.emoji} {def.label.toUpperCase()}
+      </div>
+      {custom?.(id, value)}
+      {fields.length > 0 && (
+        <div style={{
+          display: 'flex', flexWrap: 'wrap', gap: 8, fontSize: 10,
+          marginTop: custom ? 6 : 0,
+        }}>
+          {fields.map((field) => (
+            <FieldEditor key={field.key} id={id} name={name} field={field} value={value} />
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function FieldEditor({ id, name, field, value }: {
+  id: string
+  name: ComponentName
+  field: FieldSpec
+  value: any
+}) {
   const setComponents = useECS((s) => s.setComponents)
   const entities = useECS((s) => s.entities)
 
+  const update = (next: unknown) => {
+    const components = { ...entities[id] }
+    ;(components as any)[name] = { ...value, [field.key]: next }
+    setComponents(id, components)
+  }
+
+  const current = value?.[field.key]
+
+  if (field.kind === 'boolean') {
+    return (
+      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+        <input
+          type="checkbox"
+          checked={Boolean(current)}
+          onChange={(e) => update(e.target.checked)}
+        />
+        {field.label}
+      </label>
+    )
+  }
+
+  if (field.kind === 'enum') {
+    return (
+      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+        {field.label}:
+        <select
+          value={String(current ?? field.options[0])}
+          onChange={(e) => update(e.target.value)}
+          style={fieldInputStyle}
+        >
+          {field.options.map((option) => (
+            <option key={option} value={option}>{option}</option>
+          ))}
+        </select>
+      </label>
+    )
+  }
+
+  if (field.kind === 'number') {
+    return (
+      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+        {field.label}:
+        <input
+          type="number"
+          value={current ?? ''}
+          step={field.step}
+          min={field.min}
+          max={field.max}
+          onChange={(e) => update(e.target.value === '' ? undefined : Number(e.target.value))}
+          style={{ ...fieldInputStyle, width: 60 }}
+        />
+      </label>
+    )
+  }
+
   return (
-    <input
-      value={label.name}
-      onChange={(e) => {
-        const c = { ...entities[id] }
-        c.label = { ...label, name: e.target.value }
-        setComponents(id, c)
-      }}
-      placeholder="Entity name..."
-      style={{
-        width: '100%', background: '#111', border: '1px solid #333', color: '#e0e0e0',
-        padding: '4px 6px', borderRadius: 3, fontSize: 11, fontFamily: 'monospace',
-      }}
-    />
+    <label style={{ display: 'flex', alignItems: 'center', gap: 4, width: '100%' }}>
+      {field.label}:
+      <input
+        value={String(current ?? '')}
+        placeholder={field.placeholder}
+        onChange={(e) => update(e.target.value)}
+        style={{ ...fieldInputStyle, flex: 1, minWidth: 0 }}
+      />
+    </label>
   )
 }
 

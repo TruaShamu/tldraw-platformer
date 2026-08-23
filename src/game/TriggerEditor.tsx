@@ -10,6 +10,7 @@ import type {
   WhenClause, ActionClause, IfClause,
 } from './triggers'
 import { usePrefabStore } from './prefabs'
+import { getKnownEventNames } from './events'
 import { useECS } from './ecs'
 
 // ── Styles ──
@@ -54,6 +55,23 @@ function ShapePicker({ value, onChange }: { value?: string; onChange: (id: strin
       <option value="">— pick shape —</option>
       {shapes.map((s) => (
         <option key={s.id} value={s.id}>{getLabel(s)}</option>
+      ))}
+    </select>
+  )
+}
+
+function PagePicker({ value, onChange }: { value?: string; onChange: (id: string) => void }) {
+  const editor = useEditor()
+  const pages = editor.getPages()
+  const currentPageId = editor.getCurrentPageId()
+
+  return (
+    <select value={value ?? ''} onChange={(e) => onChange(e.target.value)} style={{ ...selectStyle, maxWidth: 140 }}>
+      <option value="">— pick scene —</option>
+      {pages.map((p) => (
+        <option key={p.id} value={p.id}>
+          {p.name}{p.id === currentPageId ? ' (current)' : ''}
+        </option>
       ))}
     </select>
   )
@@ -110,6 +128,40 @@ function WhenEditor({ when, onChange }: { when: WhenClause; onChange: (w: WhenCl
             onChange={(e) => onChange({ ...when, threshold: Number(e.target.value) })} />
         </div>
       )}
+      {(when.type === 'on_event' || when.type === 'on_enter_scene' ||
+        when.type === 'on_line_shown' || when.type === 'on_choice') && (
+        <EventNamePicker when={when} onChange={onChange} />
+      )}
+    </div>
+  )
+}
+
+/**
+ * Names the event a rule listens for. Offers every name the engine emits plus
+ * any the author has invented, while still allowing free text so a rule can be
+ * written before the emitting rule exists.
+ */
+function EventNamePicker({ when, onChange }: { when: WhenClause; onChange: (w: WhenClause) => void }) {
+  const listId = 'event-names'
+  const legacyDefault =
+    when.type === 'on_enter_scene' ? 'vn_scene_entered'
+      : when.type === 'on_line_shown' ? 'vn_line_shown'
+        : when.type === 'on_choice' ? 'vn_choice_picked'
+          : ''
+
+  return (
+    <div style={{ display: 'flex', gap: 4, alignItems: 'center', paddingLeft: 12 }}>
+      <span style={{ color: '#666', fontSize: 9 }}>event:</span>
+      <input
+        list={listId}
+        value={when.eventName ?? legacyDefault}
+        placeholder="shape_clicked…"
+        style={{ ...inputStyle, width: 150 }}
+        onChange={(e) => onChange({ ...when, eventName: e.target.value })}
+      />
+      <datalist id={listId}>
+        {getKnownEventNames().map((n) => <option key={n} value={n} />)}
+      </datalist>
     </div>
   )
 }
@@ -164,6 +216,30 @@ function ActionRow({ action, onChange, onRemove }: {
       {(action.type === 'destroy' || action.type === 'teleport_player') && (
         <div style={{ paddingLeft: 8 }}>
           <ShapePicker value={action.targetId} onChange={(id) => onChange({ ...action, targetId: id })} />
+        </div>
+      )}
+
+      {action.type === 'goto_vn_scene' && (
+        <div style={{ paddingLeft: 8 }}>
+          <ShapePicker value={action.targetId} onChange={(id) => onChange({ ...action, targetId: id })} />
+        </div>
+      )}
+
+      {action.type === 'goto_scene' && (
+        <div style={{ paddingLeft: 8 }}>
+          <PagePicker value={action.pageId} onChange={(id) => onChange({ ...action, pageId: id })} />
+        </div>
+      )}
+
+      {action.type === 'set_text' && (
+        <div style={{ display: 'flex', gap: 4, paddingLeft: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <ShapePicker value={action.targetId} onChange={(id) => onChange({ ...action, targetId: id })} />
+          <input
+            value={action.text ?? ''}
+            placeholder="Cost: {{ cost }}"
+            style={{ ...inputStyle, width: 150 }}
+            onChange={(e) => onChange({ ...action, text: e.target.value })}
+          />
         </div>
       )}
 
@@ -288,6 +364,7 @@ function RuleCard({ rule }: { rule: TriggerRule }) {
           {rule.conditions.length > 0 && ` → IF ${rule.conditions.length} cond`}
           {` → ${rule.actions.length} action${rule.actions.length !== 1 ? 's' : ''}`}
           {rule.once && ' (once)'}
+          {rule.pageId === undefined && ' · all scenes'}
         </div>
       )}
 
@@ -329,13 +406,17 @@ function RuleCard({ rule }: { rule: TriggerRule }) {
           </div>
 
           {/* Options */}
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center', paddingTop: 4, borderTop: '1px solid #1a1a2e' }}>
+          <div style={{
+            display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap',
+            paddingTop: 4, borderTop: '1px solid #1a1a2e',
+          }}>
             <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 9, color: '#888' }}>
               <input type="checkbox" checked={rule.once}
                 onChange={(e) => updateRule(rule.id, { once: e.target.checked })}
                 style={{ accentColor: '#f9a826' }} />
               Fire once only
             </label>
+            <RuleScopePicker rule={rule} />
           </div>
         </div>
       )}
@@ -343,15 +424,56 @@ function RuleCard({ rule }: { rule: TriggerRule }) {
   )
 }
 
+/**
+ * Chooses whether a rule runs only in its own scene or in all of them.
+ *
+ * Rules loaded from a pre-scoping project have no pageId and are therefore
+ * global; switching one to "This scene" binds it to the page being viewed.
+ */
+function RuleScopePicker({ rule }: { rule: TriggerRule }) {
+  const editor = useEditor()
+  const updateRule = useTriggerStore((s) => s.updateRule)
+  const currentPageId = editor.getCurrentPageId()
+  const isGlobal = rule.pageId === undefined
+  const pageName = rule.pageId
+    ? editor.getPage(rule.pageId as any)?.name ?? 'a deleted scene'
+    : null
+
+  return (
+    <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 9, color: '#888' }}>
+      <span>Scope</span>
+      <select
+        value={isGlobal ? 'global' : 'scene'}
+        onChange={(e) => updateRule(rule.id, {
+          pageId: e.target.value === 'global' ? undefined : currentPageId,
+        })}
+        style={{
+          background: '#111', border: '1px solid #333', color: '#e0e0e0',
+          fontSize: 9, borderRadius: 3, padding: '1px 3px', fontFamily: 'monospace',
+        }}
+      >
+        <option value="scene">This scene</option>
+        <option value="global">All scenes</option>
+      </select>
+      {!isGlobal && rule.pageId !== currentPageId && (
+        <span style={{ color: '#f9a826' }} title="This rule belongs to another scene and will not fire here.">
+          ⚠ {pageName}
+        </span>
+      )}
+    </label>
+  )
+}
+
 // ── Preset Rules ──
 
-function addPresetRule(preset: 'win' | 'key_door' | 'timed_spawn' | 'teleporter') {
+function addPresetRule(preset: 'win' | 'key_door' | 'timed_spawn' | 'teleporter', pageId?: string) {
   const store = useTriggerStore.getState()
+  const base = () => createDefaultRule(pageId)
 
   switch (preset) {
     case 'win':
       store.addRule({
-        ...createDefaultRule(),
+        ...base(),
         name: '🏆 Win — All Collected',
         once: true,
         when: { type: 'all_collected' },
@@ -365,7 +487,7 @@ function addPresetRule(preset: 'win' | 'key_door' | 'timed_spawn' | 'teleporter'
 
     case 'key_door':
       store.addRule({
-        ...createDefaultRule(),
+        ...base(),
         name: '🔑 Pick Up Key',
         once: true,
         when: { type: 'player_touches' },
@@ -376,7 +498,7 @@ function addPresetRule(preset: 'win' | 'key_door' | 'timed_spawn' | 'teleporter'
         ],
       })
       store.addRule({
-        ...createDefaultRule(),
+        ...base(),
         name: '🚪 Open Door',
         once: true,
         when: { type: 'player_touches' },
@@ -389,7 +511,7 @@ function addPresetRule(preset: 'win' | 'key_door' | 'timed_spawn' | 'teleporter'
 
     case 'timed_spawn':
       store.addRule({
-        ...createDefaultRule(),
+        ...base(),
         name: '⏱️ Spawn Enemies',
         when: { type: 'timer', interval: 8 },
         conditions: [],
@@ -399,7 +521,7 @@ function addPresetRule(preset: 'win' | 'key_door' | 'timed_spawn' | 'teleporter'
 
     case 'teleporter':
       store.addRule({
-        ...createDefaultRule(),
+        ...base(),
         name: '🌀 Teleport Pad',
         when: { type: 'player_touches' },
         conditions: [],
@@ -411,10 +533,12 @@ function addPresetRule(preset: 'win' | 'key_door' | 'timed_spawn' | 'teleporter'
 
 // ── Main Component ──
 
-export function TriggerEditor({ inline }: { inline?: boolean }) {
+export function TriggerEditor({ inline: _inline }: { inline?: boolean }) {
+  const editor = useEditor()
   const rules = useTriggerStore((s) => s.rules)
   const addRule = useTriggerStore((s) => s.addRule)
   const gameVars = useTriggerStore((s) => s.gameVars)
+  const currentPageId = editor.getCurrentPageId()
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -426,15 +550,15 @@ export function TriggerEditor({ inline }: { inline?: boolean }) {
 
       {/* Quick presets */}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-        <button onClick={() => addPresetRule('win')} style={accentBtn('#f9a826')}>🏆 Win</button>
-        <button onClick={() => addPresetRule('key_door')} style={accentBtn('#f9a826')}>🔑 Key+Door</button>
-        <button onClick={() => addPresetRule('timed_spawn')} style={accentBtn('#f9a826')}>⏱️ Spawner</button>
-        <button onClick={() => addPresetRule('teleporter')} style={accentBtn('#f9a826')}>🌀 Teleport</button>
+        <button onClick={() => addPresetRule('win', currentPageId)} style={accentBtn('#f9a826')}>🏆 Win</button>
+        <button onClick={() => addPresetRule('key_door', currentPageId)} style={accentBtn('#f9a826')}>🔑 Key+Door</button>
+        <button onClick={() => addPresetRule('timed_spawn', currentPageId)} style={accentBtn('#f9a826')}>⏱️ Spawner</button>
+        <button onClick={() => addPresetRule('teleporter', currentPageId)} style={accentBtn('#f9a826')}>🌀 Teleport</button>
       </div>
 
       {/* Add custom rule */}
       <button
-        onClick={() => addRule(createDefaultRule())}
+        onClick={() => addRule(createDefaultRule(currentPageId))}
         style={{
           ...accentBtn('#16c79a'),
           padding: '5px 10px', fontSize: 10,

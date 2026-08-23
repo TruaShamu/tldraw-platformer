@@ -1,4 +1,6 @@
 import { create } from 'zustand'
+import { ALL_COMPONENT_NAMES, COMPONENT_REGISTRY } from './componentRegistry'
+import type { ComponentAddContext } from './componentRegistry'
 
 // ──────────────────────────────────────────────
 // Component Definitions
@@ -85,6 +87,16 @@ export interface LabelComponent {
   name: string
 }
 
+export interface ClickableComponent {
+  /** Emitted as `event.action` so one rule can serve many clickable shapes. */
+  action: string
+  /** Ignore clicks that arrive faster than this, in ms. 0 disables the cooldown. */
+  cooldown: number
+  /** Runtime: timestamp of the last accepted click. */
+  lastClick: number
+  enabled: boolean
+}
+
 // ── VN Components (canvas-native) ──
 
 export interface VNSceneComponent {
@@ -122,6 +134,7 @@ export interface Components {
   health?: HealthComponent
   respawnPoint?: RespawnPointComponent
   label?: LabelComponent
+  clickable?: ClickableComponent
   vnScene?: VNSceneComponent
   vnLine?: VNLineComponent
   vnTransition?: VNTransitionComponent
@@ -134,49 +147,41 @@ export interface SpriteComponent {
 
 export type ComponentName = keyof Components
 
-export const COMPONENT_DEFAULTS: Record<ComponentName, () => NonNullable<Components[ComponentName]>> = {
-  velocity: () => ({ vx: 0, vy: 0 }),
-  gravity: () => ({ strength: 0.6, maxFall: 12 }),
-  input: () => ({ moveSpeed: 4, jumpForce: -11 }),
-  solid: () => ({ enabled: true }),
-  patrol: () => ({ ax: 0, ay: 0, bx: 200, by: 0, speed: 1.5, progress: 0, direction: 1 as const }),
-  deadly: () => ({ enabled: true }),
-  collectible: () => ({ collected: false }),
-  gate: () => ({ requires: 'all_collectibles' as const, open: false }),
-  animated: () => ({ type: 'bounce' as const, speed: 2, phase: 0 }),
-  pushable: () => ({ friction: 0.9 }),
-  shooter: () => ({ interval: 2000, lastShot: 0, speed: 350, arcHeight: 0.8 }),
-  projectile: () => ({ owner: '', lifetime: 4000, spawnedAt: Date.now() }),
-  sprite: () => ({ key: '', flipWithVelocity: true }),
-  health: () => ({ hp: 3, maxHp: 3, lives: 3, invincibleUntil: 0 }),
-  respawnPoint: () => ({ enabled: true }),
-  label: () => ({ name: '' }),
-  vnScene: () => ({}),
-  vnLine: () => ({ speakerId: '' }),
-  vnTransition: () => ({}),
+// Defaults, labels, and run-reset behaviour are all derived from the registry.
+// Adding a component means editing componentRegistry.ts, not this file.
+
+export const COMPONENT_DEFAULTS = Object.fromEntries(
+  ALL_COMPONENT_NAMES.map((name) => [name, COMPONENT_REGISTRY[name].create]),
+) as { [K in ComponentName]: () => NonNullable<Components[K]> }
+
+export const COMPONENT_LABELS = Object.fromEntries(
+  ALL_COMPONENT_NAMES.map((name) => {
+    const def = COMPONENT_REGISTRY[name]
+    return [name, { emoji: def.emoji, label: def.label, description: def.description }]
+  }),
+) as Record<ComponentName, { emoji: string; label: string; description: string }>
+
+
+// ──────────────────────────────────────────────
+// Queries
+// ──────────────────────────────────────────────
+
+export type EntityEntry = [string, Components]
+
+/**
+ * Returns entities that have every one of the required components.
+ *
+ * The core query primitive for systems, shared by all space packs.
+ */
+export function queryEntities(
+  entities: Record<string, Components>,
+  ...required: ComponentName[]
+): EntityEntry[] {
+  return Object.entries(entities).filter(([_, c]) =>
+    required.every((r) => c[r] !== undefined),
+  )
 }
 
-export const COMPONENT_LABELS: Record<ComponentName, { emoji: string; label: string; description: string }> = {
-  velocity: { emoji: '💨', label: 'Velocity', description: 'Has speed and direction' },
-  gravity: { emoji: '🪨', label: 'Gravity', description: 'Falls downward' },
-  input: { emoji: '🎮', label: 'Player Input', description: 'Controlled by keyboard' },
-  solid: { emoji: '🧱', label: 'Solid', description: 'Blocks movement' },
-  patrol: { emoji: '🔄', label: 'Patrol', description: 'Moves between two points' },
-  deadly: { emoji: '💀', label: 'Deadly', description: 'Kills player on touch' },
-  collectible: { emoji: '⭐', label: 'Collectible', description: 'Can be picked up' },
-  gate: { emoji: '🚪', label: 'Gate', description: 'Opens when condition is met' },
-  animated: { emoji: '✨', label: 'Animated', description: 'Visual animation effect' },
-  pushable: { emoji: '📦', label: 'Pushable', description: 'Player can push this' },
-  shooter: { emoji: '🔥', label: 'Shooter', description: 'Fires parabolic projectiles at player' },
-  projectile: { emoji: '☄️', label: 'Projectile', description: 'A fired projectile (auto-managed)' },
-  sprite: { emoji: '🖼️', label: 'Sprite', description: 'Custom sprite from library' },
-  health: { emoji: '❤️', label: 'Health', description: 'Has HP and lives' },
-  respawnPoint: { emoji: '🏁', label: 'Respawn Point', description: 'Player respawns here' },
-  label: { emoji: '🏷️', label: 'Label', description: 'Named entity for triggers' },
-  vnScene: { emoji: '🎬', label: 'VN Scene', description: 'Visual novel scene node (on frames)' },
-  vnLine: { emoji: '💬', label: 'VN Line', description: 'Dialog line (on text shapes in a scene frame)' },
-  vnTransition: { emoji: '🔀', label: 'VN Transition', description: 'Scene transition (on arrows between scene frames)' },
-}
 
 // ──────────────────────────────────────────────
 // Entity Component Store
@@ -188,12 +193,15 @@ interface ECSState {
   playerDead: boolean
 
   setComponents: (id: string, components: Components) => void
-  addComponent: (id: string, name: ComponentName) => void
+  addComponent: (id: string, name: ComponentName, ctx?: ComponentAddContext) => void
   removeComponent: (id: string, name: ComponentName) => void
   getComponents: (id: string) => Components
   removeEntity: (id: string) => void
   setScore: (score: number) => void
   setPlayerDead: (dead: boolean) => void
+  /** Scene-scoped: restores per-entity runtime state, preserving score. */
+  resetEntities: () => void
+  /** Run-scoped: resetEntities plus the run's accumulated score. */
   reset: () => void
 }
 
@@ -205,13 +213,18 @@ export const useECS = create<ECSState>((set, get) => ({
   setComponents: (id, components) =>
     set((s) => ({ entities: { ...s.entities, [id]: components } })),
 
-  addComponent: (id, name) =>
+  addComponent: (id, name, ctx) =>
     set((s) => {
       const existing = s.entities[id] || {}
+      const def = COMPONENT_REGISTRY[name]
+      let value = def.create()
+      if (def.onAdd && ctx) {
+        value = def.onAdd(value as never, ctx)
+      }
       return {
         entities: {
           ...s.entities,
-          [id]: { ...existing, [name]: COMPONENT_DEFAULTS[name]() },
+          [id]: { ...existing, [name]: value },
         },
       }
     }),
@@ -234,21 +247,24 @@ export const useECS = create<ECSState>((set, get) => ({
   setScore: (score) => set({ score }),
   setPlayerDead: (dead) => set({ playerDead: dead }),
 
-  reset: () =>
+  resetEntities: () =>
     set((s) => {
-      const entities = { ...s.entities }
-      for (const id of Object.keys(entities)) {
-        const c = entities[id]
-        if (c.collectible) {
-          entities[id] = { ...c, collectible: { ...c.collectible, collected: false } }
+      const entities: Record<string, Components> = {}
+      for (const [id, components] of Object.entries(s.entities)) {
+        let next = components
+        for (const name of Object.keys(components) as ComponentName[]) {
+          const onResetRun = COMPONENT_REGISTRY[name]?.onResetRun
+          const value = components[name]
+          if (!onResetRun || value === undefined) continue
+          next = { ...next, [name]: onResetRun(value as never) }
         }
-        if (c.gate) {
-          entities[id] = { ...c, gate: { ...c.gate, open: false } }
-        }
-        if (c.velocity) {
-          entities[id] = { ...c, velocity: { vx: 0, vy: 0 } }
-        }
+        entities[id] = next
       }
-      return { entities, score: 0, playerDead: false }
+      return { entities, playerDead: false }
     }),
+
+  reset: () => {
+    get().resetEntities()
+    set({ score: 0 })
+  },
 }))

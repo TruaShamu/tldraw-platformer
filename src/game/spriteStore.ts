@@ -7,7 +7,7 @@ interface SpriteLibrary {
   renameSprite: (oldKey: string, newKey: string) => void
 }
 
-export const useSpriteStore = create<SpriteLibrary>((set, get) => ({
+export const useSpriteStore = create<SpriteLibrary>((set) => ({
   sprites: {},
 
   addSprite: (key, dataUrl) =>

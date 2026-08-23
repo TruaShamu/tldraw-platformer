@@ -1,9 +1,11 @@
 import { Tldraw, toRichText, createShapeId } from 'tldraw'
-import type { Editor } from 'tldraw'
+import type { Editor, TLDefaultColorStyle } from 'tldraw'
 import 'tldraw/tldraw.css'
+import './game/editor-layout.css'
 import { PlayerShapeUtil } from './game/PlayerShapeUtil'
 import { CollectibleShapeUtil } from './game/CollectibleShapeUtil'
 import { GameUI } from './game/GameUI'
+import { createClickerScene } from './game/demos/clickerDemo'
 import { COLLECTIBLE_TYPE } from './game/types'
 import { useECS, COMPONENT_DEFAULTS } from './game/ecs'
 import { useTriggerStore, createDefaultRule } from './game/triggers'
@@ -16,7 +18,7 @@ function createHardcoreLevel(editor: Editor) {
   const trigStore = useTriggerStore.getState()
 
   // ── Helper to create geo + register ECS ──
-  const geo = (x: number, y: number, w: number, h: number, color: string, comps?: any) => {
+  const geo = (x: number, y: number, w: number, h: number, color: TLDefaultColorStyle, comps?: any) => {
     editor.createShape({ type: 'geo', x, y, props: { w, h, fill: 'solid', color } })
     const shapes = editor.getCurrentPageShapes()
     const id = shapes[shapes.length - 1].id
@@ -119,7 +121,7 @@ function createHardcoreLevel(editor: Editor) {
   geo(1880, 300, 500, 20, 'grey')
 
   // Fire mage perched on a pillar
-  const pillarTop = geo(2280, 180, 80, 120, 'grey')
+  geo(2280, 180, 80, 120, 'grey')
   geo(2300, 155, 40, 30, 'orange', {
     shooter: { interval: 1500, lastShot: 0, speed: 300, arcHeight: 1.2 },
     deadly: COMPONENT_DEFAULTS.deadly(),
@@ -340,6 +342,9 @@ function App() {
         onMount={(editor: Editor) => {
           createHardcoreLevel(editor)
           createDemoVN(editor)
+          createClickerScene(editor)
+          // Land on the platformer, not the last scene created.
+          editor.setCurrentPage(editor.getPages()[0].id)
           editor.user.updateUserPreferences({ isSnapMode: true })
           editor.zoomToFit()
         }}

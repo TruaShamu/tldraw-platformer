@@ -3,7 +3,7 @@ import { useEditor, renderPlaintextFromRichText, toRichText } from 'tldraw'
 import { useVNStore, createCharacter } from './vnStore'
 import { useECS, COMPONENT_DEFAULTS } from './ecs'
 import { useSpriteStore } from './spriteStore'
-import { startVN, stopVN } from './vnSystem'
+import { startVN } from './vnSystem'
 
 // ── Styles ──
 
@@ -106,7 +106,7 @@ function SceneFrameInspector({ frameId, frameName }: { frameId: string; frameNam
       const props = child.props as any
       let text = ''
       if (props?.richText) {
-        text = renderPlaintextFromRichText(props.richText).trim()
+        text = renderPlaintextFromRichText(editor, props.richText).trim()
       } else if (typeof props?.text === 'string') {
         text = props.text.trim()
       }
@@ -140,7 +140,7 @@ function SceneFrameInspector({ frameId, frameName }: { frameId: string; frameNam
       const targetShape = editor.getShape(endId as any)
       const props = shape.props as any
       let label = ''
-      if (props?.richText) label = renderPlaintextFromRichText(props.richText).trim()
+      if (props?.richText) label = renderPlaintextFromRichText(editor, props.richText).trim()
       outgoing.push({
         arrowId: shape.id,
         targetName: (targetShape?.props as any)?.name || 'Scene',

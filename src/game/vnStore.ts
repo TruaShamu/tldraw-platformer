@@ -15,35 +15,28 @@ export interface VNCharacter {
   spriteKey?: string
 }
 
-// Runtime state consumed by VNOverlay (pure renderer)
-export interface VNRuntimeState {
-  playing: boolean
-  currentSceneId: string | null   // shape ID of current frame
-  currentLineIndex: number        // index into sorted text shapes
-  waitingForChoice: boolean
-  finished: boolean               // true when story ends (show "— End —")
-}
+export type VNRuntime =
+  | { status: 'idle'; playing: false }
+  | { status: 'line'; playing: true; sceneId: string; lineIndex: number }
+  | { status: 'choice'; playing: true; sceneId: string; lineIndex: number }
+  | { status: 'finished'; playing: true; sceneId: string }
+
+export type VNRuntimeState = VNRuntime
 
 interface VNStore {
   characters: VNCharacter[]
-  runtime: VNRuntimeState
+  runtime: VNRuntime
 
   addCharacter: (c: VNCharacter) => void
   updateCharacter: (id: string, patch: Partial<VNCharacter>) => void
   removeCharacter: (id: string) => void
 
   // Runtime control — called by vnSystem
-  setRuntime: (patch: Partial<VNRuntimeState>) => void
+  setRuntime: (next: VNRuntime) => void
   resetRuntime: () => void
 }
 
-const INITIAL_RUNTIME: VNRuntimeState = {
-  playing: false,
-  currentSceneId: null,
-  currentLineIndex: 0,
-  waitingForChoice: false,
-  finished: false,
-}
+const INITIAL_RUNTIME: VNRuntime = { status: 'idle', playing: false }
 
 let _counter = 0
 export function vnId(prefix: string = 'vn'): string {
@@ -52,6 +45,18 @@ export function vnId(prefix: string = 'vn'): string {
 
 export function createCharacter(name: string = 'Character', color: string = '#e94560'): VNCharacter {
   return { id: vnId('char'), name, color }
+}
+
+export function isVNRuntimePlaying(runtime: VNRuntime): boolean {
+  return runtime.playing
+}
+
+export function getVNRuntimeSceneId(runtime: VNRuntime): string {
+  return runtime.status === 'idle' ? '' : runtime.sceneId
+}
+
+export function getVNRuntimeLineIndex(runtime: VNRuntime): number {
+  return runtime.status === 'line' || runtime.status === 'choice' ? runtime.lineIndex : 0
 }
 
 export const useVNStore = create<VNStore>((set) => ({
@@ -69,8 +74,8 @@ export const useVNStore = create<VNStore>((set) => ({
   removeCharacter: (id) =>
     set((s) => ({ characters: s.characters.filter((c) => c.id !== id) })),
 
-  setRuntime: (patch) =>
-    set((s) => ({ runtime: { ...s.runtime, ...patch } })),
+  setRuntime: (next) =>
+    set({ runtime: next }),
 
   resetRuntime: () =>
     set({ runtime: { ...INITIAL_RUNTIME } }),
