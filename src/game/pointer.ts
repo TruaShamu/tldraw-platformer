@@ -1,4 +1,4 @@
-import type { Editor } from 'tldraw'
+import type { SceneView } from './sceneView'
 import { useECS } from './ecs'
 import { emit } from './events'
 import { simNow } from './clock'
@@ -16,11 +16,21 @@ import { simNow } from './clock'
 // ──────────────────────────────────────────────
 
 let listening = false
-let currentEditor: Editor | null = null
+let currentView: SceneView | null = null
 const pending: { x: number, y: number }[] = []
 
+/**
+ * Pointer input is the one system that needs a host beyond the scene view.
+ * A headless runtime (a test, or an exported game running server-side) has no
+ * DOM to listen to, and must still be able to start a run — so the listener is
+ * simply not attached rather than the run failing.
+ */
+function hasPointerHost(): boolean {
+  return typeof window !== 'undefined'
+}
+
 function onPointerDown(e: PointerEvent) {
-  if (!currentEditor) return
+  if (!currentView) return
   // Ignore clicks on editor chrome and overlays; only the canvas plays.
   const target = e.target as HTMLElement | null
   if (!target?.closest('.tl-canvas')) return
@@ -28,19 +38,19 @@ function onPointerDown(e: PointerEvent) {
 }
 
 /** Begin routing canvas clicks to the event bus. Called when a run starts. */
-export function startPointerInput(editor: Editor) {
-  currentEditor = editor
+export function startPointerInput(view: SceneView) {
+  currentView = view
   pending.length = 0
-  if (listening) return
+  if (listening || !hasPointerHost()) return
   listening = true
   window.addEventListener('pointerdown', onPointerDown, true)
 }
 
 /** Stop routing clicks and drop anything unprocessed. */
 export function stopPointerInput() {
-  currentEditor = null
+  currentView = null
   pending.length = 0
-  if (!listening) return
+  if (!listening || !hasPointerHost()) return
   listening = false
   window.removeEventListener('pointerdown', onPointerDown, true)
 }
@@ -49,7 +59,7 @@ export function stopPointerInput() {
  * Emits `shape_clicked` for each queued click that landed on a clickable
  * entity. Call once per simulation step, before rules are evaluated.
  */
-export function runPointerSystem(editor: Editor) {
+export function runPointerSystem(view: SceneView) {
   if (pending.length === 0) return
 
   const clicks = pending.splice(0, pending.length)
@@ -57,17 +67,12 @@ export function runPointerSystem(editor: Editor) {
   const now = simNow()
 
   for (const click of clicks) {
-    const point = editor.screenToPage({ x: click.x, y: click.y })
+    const point = view.screenToWorld({ x: click.x, y: click.y })
 
-    // Topmost first, so a shape stacked above another wins the click.
-    const shapes = editor.getCurrentPageShapes()
-    for (let i = shapes.length - 1; i >= 0; i--) {
-      const shape = shapes[i]
-      const clickable = entities[shape.id]?.clickable
+    // `hitTest` returns topmost first, so a shape stacked above another wins.
+    for (const id of view.hitTest(point)) {
+      const clickable = entities[id]?.clickable
       if (!clickable || !clickable.enabled) continue
-
-      const bounds = editor.getShapePageBounds(shape.id)
-      if (!bounds?.containsPoint(point)) continue
 
       // `lastClick: 0` is the never-clicked sentinel. On the wall clock any
       // real timestamp dwarfed the cooldown so this fell out for free; on the
@@ -78,7 +83,7 @@ export function runPointerSystem(editor: Editor) {
 
       clickable.lastClick = now
       emit('shape_clicked', {
-        shapeId: shape.id,
+        shapeId: id,
         action: clickable.action ?? '',
         x: point.x,
         y: point.y,

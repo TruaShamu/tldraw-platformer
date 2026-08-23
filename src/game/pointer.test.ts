@@ -4,26 +4,17 @@ import { startPointerInput, stopPointerInput, runPointerSystem } from './pointer
 import { useECS } from './ecs'
 import { findEvent, resetEvents, clearEvents } from './events'
 import { resetClock, advanceClock } from './clock'
-import type { Editor } from 'tldraw'
+import { HeadlessSceneView } from './headlessSceneView'
 
 /**
- * Minimal editor stand-in. Shapes are axis-aligned boxes in page space and the
- * screen/page transform is the identity, so click coordinates map straight
- * through and the assertions are about hit-testing, not about tldraw's camera.
+ * A scene of axis-aligned boxes with an identity screen/world transform, so
+ * click coordinates map straight through and the assertions are about
+ * hit-testing rather than about a camera.
  */
-function fakeEditor(boxes: { id: string, x: number, y: number, w: number, h: number }[]): Editor {
-  return {
-    screenToPage: (p: { x: number, y: number }) => p,
-    getCurrentPageShapes: () => boxes.map((b) => ({ id: b.id })),
-    getShapePageBounds: (id: string) => {
-      const b = boxes.find((x) => x.id === id)
-      if (!b) return undefined
-      return {
-        containsPoint: (p: { x: number, y: number }) =>
-          p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h,
-      }
-    },
-  } as unknown as Editor
+function fakeSceneView(boxes: { id: string, x: number, y: number, w: number, h: number }[]): HeadlessSceneView {
+  const view = new HeadlessSceneView('page:test')
+  for (const b of boxes) view.add(b)
+  return view
 }
 
 function click(x: number, y: number) {
@@ -36,7 +27,7 @@ function click(x: number, y: number) {
   canvas.remove()
 }
 
-/** A click that lands on editor chrome rather than the canvas. */
+/** A click that lands on view chrome rather than the canvas. */
 function clickOffCanvas(x: number, y: number) {
   const panel = document.createElement('div')
   document.body.appendChild(panel)
@@ -49,16 +40,16 @@ function clickOffCanvas(x: number, y: number) {
 const BOX = { id: 'shape:box', x: 0, y: 0, w: 100, h: 100 }
 
 describe('pointer input', () => {
-  let editor: Editor
+  let view: HeadlessSceneView
 
   beforeEach(() => {
     resetEvents()
     resetClock()
-    editor = fakeEditor([BOX])
+    view = fakeSceneView([BOX])
     useECS.getState().setComponents('shape:box', {
       clickable: { action: 'buy', cooldown: 0, lastClick: 0, enabled: true },
     })
-    startPointerInput(editor)
+    startPointerInput(view)
   })
 
   afterEach(() => {
@@ -69,7 +60,7 @@ describe('pointer input', () => {
 
   it('emits shape_clicked when a clickable shape is clicked', () => {
     click(50, 50)
-    runPointerSystem(editor)
+    runPointerSystem(view)
 
     const event = findEvent('shape_clicked')
     expect(event).toBeDefined()
@@ -79,14 +70,14 @@ describe('pointer input', () => {
 
   it('emits nothing when the click misses every shape', () => {
     click(500, 500)
-    runPointerSystem(editor)
+    runPointerSystem(view)
     expect(findEvent('shape_clicked')).toBeUndefined()
   })
 
   it('emits nothing for a shape with no clickable component', () => {
     useECS.getState().removeComponent('shape:box', 'clickable')
     click(50, 50)
-    runPointerSystem(editor)
+    runPointerSystem(view)
     expect(findEvent('shape_clicked')).toBeUndefined()
   })
 
@@ -95,14 +86,14 @@ describe('pointer input', () => {
       clickable: { action: 'buy', cooldown: 0, lastClick: 0, enabled: false },
     })
     click(50, 50)
-    runPointerSystem(editor)
+    runPointerSystem(view)
     expect(findEvent('shape_clicked')).toBeUndefined()
   })
 
   // Clicks on the inspector or toolbar must not reach the game.
   it('ignores clicks that land outside the canvas', () => {
     clickOffCanvas(50, 50)
-    runPointerSystem(editor)
+    runPointerSystem(view)
     expect(findEvent('shape_clicked')).toBeUndefined()
   })
 
@@ -111,16 +102,16 @@ describe('pointer input', () => {
     click(50, 50)
     expect(findEvent('shape_clicked')).toBeUndefined()
 
-    runPointerSystem(editor)
+    runPointerSystem(view)
     expect(findEvent('shape_clicked')).toBeDefined()
   })
 
   it('consumes each click exactly once', () => {
     click(50, 50)
-    runPointerSystem(editor)
+    runPointerSystem(view)
     clearEvents()
 
-    runPointerSystem(editor)
+    runPointerSystem(view)
     expect(findEvent('shape_clicked')).toBeUndefined()
   })
 
@@ -131,20 +122,20 @@ describe('pointer input', () => {
 
     advanceClock(0.1)
     click(50, 50)
-    runPointerSystem(editor)
+    runPointerSystem(view)
     expect(findEvent('shape_clicked')).toBeDefined()
     clearEvents()
 
     // Still inside the 10s cooldown.
     advanceClock(1)
     click(50, 50)
-    runPointerSystem(editor)
+    runPointerSystem(view)
     expect(findEvent('shape_clicked')).toBeUndefined()
     clearEvents()
 
     advanceClock(10)
     click(50, 50)
-    runPointerSystem(editor)
+    runPointerSystem(view)
     expect(findEvent('shape_clicked')).toBeDefined()
   })
 
@@ -157,13 +148,13 @@ describe('pointer input', () => {
 
     advanceClock(1 / 60)
     click(50, 50)
-    runPointerSystem(editor)
+    runPointerSystem(view)
 
     expect(findEvent('shape_clicked')).toBeDefined()
   })
 
   it('gives the click to the topmost overlapping shape', () => {
-    const stacked = fakeEditor([BOX, { id: 'shape:top', x: 0, y: 0, w: 100, h: 100 }])
+    const stacked = fakeSceneView([BOX, { id: 'shape:top', x: 0, y: 0, w: 100, h: 100 }])
     useECS.getState().setComponents('shape:top', {
       clickable: { action: 'top', cooldown: 0, lastClick: 0, enabled: true },
     })
@@ -180,9 +171,10 @@ describe('pointer input', () => {
   it('drops queued clicks when input stops', () => {
     click(50, 50)
     stopPointerInput()
-    startPointerInput(editor)
-    runPointerSystem(editor)
+    startPointerInput(view)
+    runPointerSystem(view)
 
     expect(findEvent('shape_clicked')).toBeUndefined()
   })
 })
+
