@@ -1,6 +1,5 @@
 import * as p2 from 'p2-es'
 import type { Editor } from 'tldraw'
-import type { Components } from './ecs'
 import { useECS } from './ecs'
 
 // ──────────────────────────────────────────────
@@ -16,7 +15,6 @@ const PLAYER = 1
 const PLATFORM = 2
 const DEADLY = 4
 const COLLECTIBLE = 8
-const SENSOR = 16
 
 // Track active collisions this frame
 const activeCollisions = new Set<string>() // "entityA:entityB"
@@ -134,7 +132,14 @@ export function syncEntitiesToPhysics(editor: Editor) {
   const entities = useECS.getState().entities
   const activeIds = new Set<string>()
 
+  // Only the current scene's shapes take part in the simulation. `getShape`
+  // resolves across every page, so without this filter an entity authored in
+  // another scene becomes an invisible body in this one — a clicker's buttons
+  // silently walling off the platformer.
+  const inScene = new Set(editor.getCurrentPageShapeIds())
+
   for (const [id, components] of Object.entries(entities)) {
+    if (!inScene.has(id as any)) continue
     const shape = editor.getShape(id as any)
     if (!shape) continue
 
