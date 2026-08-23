@@ -1,4 +1,5 @@
-import type { Editor, TLPageId } from 'tldraw'
+import type { TLPageId } from 'tldraw'
+import type { SceneView } from './sceneView'
 import { useECS } from './ecs'
 import { destroySystems, initSystems } from './systems'
 import {
@@ -11,9 +12,9 @@ import { useSceneStore } from './sceneConfig'
 import { startPointerInput, stopPointerInput } from './pointer'
 import { resetClock } from './clock'
 
-function spaceForPage(editor: Editor, pageId?: TLPageId) {
-  const id = pageId ?? editor.getCurrentPageId()
-  return useSceneStore.getState().getSceneConfig(id).space
+function spaceForPage(view: SceneView, pageId?: TLPageId) {
+  const id = pageId ?? view.getSceneId()
+  return useSceneStore.getState().getSceneConfig(id as TLPageId).space
 }
 
 // ──────────────────────────────────────────────
@@ -83,21 +84,19 @@ export function exitScene(): void {
  * Build the runtime for a scene. Preserves run-tier state, so entering a scene
  * mid-run keeps gameVars and score intact.
  */
-export function enterScene(editor: Editor, pageId?: TLPageId): void {
-  if (pageId && editor.getCurrentPageId() !== pageId) {
-    editor.setCurrentPage(pageId)
-  }
-  initSystems(spaceForPage(editor))
-  resetTriggerSystemForScene(editor)
+export function enterScene(view: SceneView, pageId?: TLPageId): void {
+  if (pageId) view.setSceneId(pageId)
+  initSystems(spaceForPage(view))
+  resetTriggerSystemForScene(view)
 }
 
 /** Apply a queued scene transition. Safe to call only at a step boundary. */
-export function applySceneChange(editor: Editor, pageId: TLPageId): void {
+export function applySceneChange(view: SceneView, pageId: TLPageId): void {
   exitScene()
-  enterScene(editor, pageId)
+  enterScene(view, pageId)
 }
 
-export function startRun(editor: Editor, pageId?: TLPageId): void {
+export function startRun(view: SceneView, pageId?: TLPageId): void {
   clearStopRunRequest()
   clearSceneChangeRequest()
 
@@ -109,17 +108,15 @@ export function startRun(editor: Editor, pageId?: TLPageId): void {
 
   // Run tier: clears score, and (via the trigger store) gameVars and latches.
   useECS.getState().reset()
-  resetTriggerSystemRuntime(editor)
+  resetTriggerSystemRuntime(view)
 
-  if (pageId && editor.getCurrentPageId() !== pageId) {
-    editor.setCurrentPage(pageId)
-  }
-  initSystems(spaceForPage(editor))
-  initTriggerSystem(editor)
-  startPointerInput(editor)
+  if (pageId) view.setSceneId(pageId)
+  initSystems(spaceForPage(view))
+  initTriggerSystem(view)
+  startPointerInput(view)
 }
 
-export function stopRun(_editor: Editor): void {
+export function stopRun(_view?: SceneView): void {
   clearStopRunRequest()
   clearSceneChangeRequest()
 
