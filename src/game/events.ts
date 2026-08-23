@@ -45,6 +45,17 @@ export function findEvent(name: string): GameEvent | undefined {
   return undefined
 }
 
+/**
+ * Every event with this name fired this frame.
+ *
+ * A rule listening for an event fires once per matching event, not once per
+ * step: several clicks can drain into a single simulation step when frames are
+ * slow, and collapsing them would silently swallow player input.
+ */
+export function findEvents(name: string): GameEvent[] {
+  return _queue.filter((e) => e.name === name)
+}
+
 /** True when an event with this name fired this frame. */
 export function hasEvent(name: string): boolean {
   return findEvent(name) !== undefined
@@ -87,6 +98,7 @@ export const CORE_EVENT_NAMES = [
   'player_respawn',
   'collected',
   'score_changed',
+  'shape_clicked',
   'vn_scene_entered',
   'vn_line_shown',
   'vn_choice_picked',

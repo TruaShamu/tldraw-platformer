@@ -1,7 +1,8 @@
 import type { EvalContext, ExprValue } from './expression'
 import { useTriggerStore } from './triggers'
 import { useECS } from './ecs'
-import { useVNStore } from './vnStore'
+import { simNow } from './clock'
+import { getVNRuntimeLineIndex, getVNRuntimeSceneId, isVNRuntimePlaying, useVNStore } from './vnStore'
 
 // ──────────────────────────────────────────────
 // Game Evaluation Context
@@ -19,10 +20,11 @@ import { useVNStore } from './vnStore'
 //   <anything the author set with set_var>
 // ──────────────────────────────────────────────
 
-let _startTime = Date.now()
+let _startTime = 0
 
+/** Rebase `time` to the current point on the simulation clock. */
 export function resetExpressionClock() {
-  _startTime = Date.now()
+  _startTime = simNow()
 }
 
 function findPlayer(): { id: string; comps: any } | null {
@@ -40,7 +42,7 @@ function getBuiltInVar(name: string): ExprValue | undefined {
   switch (name) {
     case 'score': return ecs.score
     case 'playerDead': return ecs.playerDead
-    case 'time': return (Date.now() - _startTime) / 1000
+    case 'time': return (simNow() - _startTime) / 1000
 
     case 'hp':
     case 'maxHp':
@@ -74,9 +76,9 @@ function getBuiltInVar(name: string): ExprValue | undefined {
       return left
     }
 
-    case 'sceneId': return useVNStore.getState().runtime.currentSceneId ?? ''
-    case 'lineIndex': return useVNStore.getState().runtime.currentLineIndex
-    case 'vnPlaying': return useVNStore.getState().runtime.playing
+    case 'sceneId': return getVNRuntimeSceneId(useVNStore.getState().runtime)
+    case 'lineIndex': return getVNRuntimeLineIndex(useVNStore.getState().runtime)
+    case 'vnPlaying': return isVNRuntimePlaying(useVNStore.getState().runtime)
 
     default:
       return undefined

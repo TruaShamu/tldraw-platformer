@@ -57,7 +57,9 @@ export type ActionType =
   | 'set_component'    // change a component value on an entity
   | 'emit'             // fire a named event that other rules can hear
   | 'start_vn'         // start the VN from canvas
-  | 'goto_scene'       // jump to a specific VN scene (frame shape ID)
+  | 'goto_vn_scene'    // jump to a specific VN dialogue node (frame shape ID)
+  | 'goto_scene'       // switch to another scene (tldraw page)
+  | 'set_text'         // rewrite a shape's label from an expression
 
 export interface ActionClause {
   type: ActionType
@@ -74,6 +76,7 @@ export interface ActionClause {
   componentName?: string  // for set_component
   eventName?: string      // for emit — which event to fire
   eventPayload?: Record<string, string>  // for emit — field: expression
+  pageId?: string         // for goto_scene — which scene (tldraw page) to enter
 }
 
 // ── Rule ──
@@ -87,8 +90,23 @@ export interface TriggerRule {
   expression?: string      // free-form condition, e.g. "trust >= 3 && !doorOpen"
   actions: ActionClause[]  // executed in order
   once: boolean            // if true, disable after first fire
+  /**
+   * Which scene (tldraw page) this rule belongs to.
+   *
+   * Undefined means the rule is global and evaluates in every scene — the
+   * behaviour every rule had before scoping existed, so old projects are
+   * unaffected. New rules are scoped to the scene they were authored in, which
+   * is what a mixed-genre project almost always wants: a pachinko rule should
+   * not fire while a visual-novel scene is playing.
+   */
+  pageId?: string
   _fired?: boolean         // runtime: has this rule fired
   _lastFire?: number       // runtime: last fire time for timers
+}
+
+/** True when a rule should be evaluated in the given scene. */
+export function ruleAppliesToScene(rule: TriggerRule, pageId: string | undefined): boolean {
+  return rule.pageId === undefined || rule.pageId === pageId
 }
 
 // ── Game Variables ──
@@ -110,6 +128,7 @@ interface TriggerStore {
   setVar: (key: string, value: number | string | boolean) => void
   getVar: (key: string) => number | string | boolean | undefined
   resetRuntime: () => void
+  clearTransientState: () => void
 
   addFloatingText: (text: string, x: number, y: number, duration?: number) => void
   clearExpiredTexts: () => void
@@ -154,12 +173,20 @@ export const useTriggerStore = create<TriggerStore>((set, get) => ({
 
   getVar: (key) => get().gameVars[key],
 
+  // Run-scoped reset: clears the cross-scene save file (gameVars) and the
+  // once-per-run `_fired` latches. Not called on a scene change.
   resetRuntime: () => {
     set((s) => ({
       gameVars: {},
       floatingTexts: [],
       rules: s.rules.map((r) => ({ ...r, _fired: false, _lastFire: undefined })),
     }))
+  },
+
+  // Scene-scoped reset: drops on-screen ephemera that is tied to the scene
+  // being left, while preserving gameVars and once-per-run latches.
+  clearTransientState: () => {
+    set({ floatingTexts: [] })
   },
 
   addFloatingText: (text, x, y, duration = 2000) => {
@@ -212,14 +239,20 @@ export const ACTION_LABELS: Record<ActionType, string> = {
   set_component: '🧩 Set Component',
   emit: '📡 Emit Event',
   start_vn: '📖 Start VN',
-  goto_scene: '🎬 Go To Scene',
+  goto_vn_scene: '🎬 Go To VN Scene',
+  goto_scene: '🚪 Go To Scene',
+  set_text: '🔤 Set Text',
 }
 
 export const COMPARE_OPS: CompareOp[] = ['==', '!=', '>=', '<=', '>', '<']
 
 // ── Default rule factory ──
 
-export function createDefaultRule(): TriggerRule {
+/**
+ * @param pageId Scene the rule belongs to. Omit for a global rule; the editor
+ * passes the current page so newly authored rules are scoped by default.
+ */
+export function createDefaultRule(pageId?: string): TriggerRule {
   return {
     id: generateRuleId(),
     name: 'New Rule',
@@ -228,5 +261,6 @@ export function createDefaultRule(): TriggerRule {
     when: { type: 'player_touches' },
     conditions: [],
     actions: [{ type: 'show_text', text: 'Hello!' }],
+    ...(pageId ? { pageId } : {}),
   }
 }
