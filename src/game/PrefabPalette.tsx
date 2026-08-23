@@ -2,7 +2,7 @@ import { useEditor } from 'tldraw'
 import { useState } from 'react'
 import { usePrefabStore, cloneComponents } from './prefabs'
 import type { Prefab, PrefabShapeConfig } from './prefabs'
-import { useECS, COMPONENT_DEFAULTS, COMPONENT_LABELS } from './ecs'
+import { useECS, COMPONENT_LABELS } from './ecs'
 import type { ComponentName } from './ecs'
 import { PLAYER_TYPE, COLLECTIBLE_TYPE } from './types'
 
@@ -12,7 +12,6 @@ export function PrefabPalette({ inline }: { inline?: boolean } = {}) {
   const prefabs = usePrefabStore((s) => s.prefabs)
   const addPrefab = usePrefabStore((s) => s.addPrefab)
   const removePrefab = usePrefabStore((s) => s.removePrefab)
-  const store = useECS.getState
 
   const [saveName, setSaveName] = useState('')
   const [saveEmoji, setSaveEmoji] = useState('🎮')

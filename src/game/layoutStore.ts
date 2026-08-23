@@ -15,7 +15,7 @@ interface LayoutState {
   toggleLeft: (panel: LeftPanel) => void
 }
 
-export const useLayout = create<LayoutState>((set, get) => ({
+export const useLayout = create<LayoutState>((set) => ({
   mode: 'edit',
   rightPanel: null,
   leftPanel: null,

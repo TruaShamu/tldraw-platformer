@@ -14,7 +14,7 @@ export function SceneHierarchy() {
       const list = allShapes.map((s) => {
         const comps = entities[s.id] || {}
         const compNames = Object.keys(comps) as ComponentName[]
-        let label = s.type
+        let label: string = s.type
         if (comps.label?.name) label = comps.label.name
         else if (comps.input) label = 'Player'
         else if (comps.shooter) label = 'Fire Mage'
@@ -65,7 +65,7 @@ export function SceneHierarchy() {
                 fontSize: 10,
               }}
             >
-              <span style={{ color: '#888', minWidth: 65, fontWeight: isSelected ? 'bold' : 'normal', color: isSelected ? '#f9a826' : '#ccc' }}>
+              <span style={{ minWidth: 65, fontWeight: isSelected ? 'bold' : 'normal', color: isSelected ? '#f9a826' : '#ccc' }}>
                 {s.label}
               </span>
               <span style={{ display: 'flex', gap: 2 }}>
