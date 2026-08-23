@@ -3,25 +3,24 @@ import { useTriggerStore, createDefaultRule } from './triggers'
 import type { TriggerRule } from './triggers'
 import { runTriggerSystem } from './triggerSystem'
 import { resetEvents, emit } from './events'
-import type { Editor } from 'tldraw'
+import { HeadlessSceneView } from './headlessSceneView'
+import type { SceneView } from './sceneView'
 
 /**
- * Records updateShape calls against a single text shape so the assertions can
- * distinguish "wrote the right text" from "wrote at all" — the write-skip is
- * the behaviour that keeps a per-frame set_text rule cheap.
+ * A scene holding a single text entity. The headless adapter skips redundant
+ * writes just as the tldraw one does, so `writes` distinguishes "wrote the
+ * right text" from "wrote at all" — the write-skip is the behaviour that keeps
+ * a per-frame set_text rule cheap.
  */
-function textEditor(initial: string) {
-  const writes: string[] = []
-  let current = initial
-  const editor = {
-    getShape: (id: string) => id === 'shape:label'
-      ? { id, type: 'text', props: { text: current } }
-      : undefined,
-    updateShape: (patch: any) => { current = patch.props.text; writes.push(current) },
-    getCurrentPageId: () => 'page:a',
-    getCurrentPageShapes: () => [],
-  } as unknown as Editor
-  return { editor, writes, get current() { return current } }
+function textScene(initial: string) {
+  const view = new HeadlessSceneView('page:a')
+  view.add({ id: 'shape:label', type: 'text', text: initial })
+  view.textWrites = []
+  return {
+    view,
+    get writes() { return view.textWrites },
+    get current() { return view.getText('shape:label') },
+  }
 }
 
 function setRules(rules: TriggerRule[]) {
@@ -48,30 +47,30 @@ describe('set_text', () => {
   })
 
   it('writes a literal string to the shape', () => {
-    const t = textEditor('old')
+    const t = textScene('old')
     setRules([setTextRule('hello')])
 
-    runTriggerSystem(t.editor)
+    runTriggerSystem(t.view)
 
     expect(t.current).toBe('hello')
   })
 
   it('interpolates game variables', () => {
-    const t = textEditor('')
+    const t = textScene('')
     useTriggerStore.getState().setVar('cookies', 42)
     setRules([setTextRule('Cookies: {{ cookies }}')])
 
-    runTriggerSystem(t.editor)
+    runTriggerSystem(t.view)
 
     expect(t.current).toBe('Cookies: 42')
   })
 
   it('evaluates expressions, not just variable names', () => {
-    const t = textEditor('')
+    const t = textScene('')
     useTriggerStore.getState().setVar('cost', 10)
     setRules([setTextRule('Next: {{ cost * 2 }}')])
 
-    runTriggerSystem(t.editor)
+    runTriggerSystem(t.view)
 
     expect(t.current).toBe('Next: 20')
   })
@@ -79,44 +78,44 @@ describe('set_text', () => {
   // This rule is expected to run every frame, so an unchanged value must not
   // touch the shape — otherwise every frame lands in the undo stack.
   it('does not write when the text is unchanged', () => {
-    const t = textEditor('same')
+    const t = textScene('same')
     setRules([setTextRule('same')])
 
-    runTriggerSystem(t.editor)
-    runTriggerSystem(t.editor)
+    runTriggerSystem(t.view)
+    runTriggerSystem(t.view)
 
     expect(t.writes).toEqual([])
   })
 
   it('writes again once the value changes', () => {
-    const t = textEditor('')
+    const t = textScene('')
     useTriggerStore.getState().setVar('n', 1)
     setRules([setTextRule('n={{ n }}')])
 
-    runTriggerSystem(t.editor)
+    runTriggerSystem(t.view)
     useTriggerStore.getState().setVar('n', 2)
-    runTriggerSystem(t.editor)
+    runTriggerSystem(t.view)
 
     expect(t.writes).toEqual(['n=1', 'n=2'])
   })
 
   it('ignores a missing target shape', () => {
-    const t = textEditor('')
+    const t = textScene('')
     const rule = setTextRule('hi')
     rule.actions[0].targetId = 'shape:gone'
     setRules([rule])
 
-    expect(() => runTriggerSystem(t.editor)).not.toThrow()
+    expect(() => runTriggerSystem(t.view)).not.toThrow()
     expect(t.writes).toEqual([])
   })
 
   it('ignores an action with no target', () => {
-    const t = textEditor('')
+    const t = textScene('')
     const rule = setTextRule('hi')
     delete rule.actions[0].targetId
     setRules([rule])
 
-    expect(() => runTriggerSystem(t.editor)).not.toThrow()
+    expect(() => runTriggerSystem(t.view)).not.toThrow()
     expect(t.writes).toEqual([])
   })
 })
@@ -163,16 +162,16 @@ describe('clicker mechanics', () => {
 
   const vars = () => useTriggerStore.getState().gameVars
 
-  function click(action: string, editor: Editor) {
+  function click(action: string, view: SceneView) {
     emit('shape_clicked', { shapeId: 'shape:x', action })
-    runTriggerSystem(editor)
+    runTriggerSystem(view)
   }
 
   it('accrues one cookie per click at the starting rate', () => {
-    const t = textEditor('')
+    const t = textScene('')
     start()
 
-    for (let i = 0; i < 3; i++) click('cookie', t.editor)
+    for (let i = 0; i < 3; i++) click('cookie', t.view)
 
     expect(vars().cookies).toBe(3)
   })
@@ -180,40 +179,40 @@ describe('clicker mechanics', () => {
   // The two click rules are distinguished only by event.action, so this also
   // proves payload-based dispatch works.
   it('does not pay out cookies for a click on the buy button', () => {
-    const t = textEditor('')
+    const t = textScene('')
     start()
 
-    click('buy', t.editor)
+    click('buy', t.view)
 
     expect(vars().cookies).toBe(0)
   })
 
   it('refuses an upgrade that cannot be afforded', () => {
-    const t = textEditor('')
+    const t = textScene('')
     start()
 
-    click('buy', t.editor)
+    click('buy', t.view)
 
     expect(vars()).toMatchObject({ cookies: 0, perClick: 1, cost: 10 })
   })
 
   it('buys an upgrade and raises the price', () => {
-    const t = textEditor('')
+    const t = textScene('')
     start()
-    for (let i = 0; i < 10; i++) click('cookie', t.editor)
+    for (let i = 0; i < 10; i++) click('cookie', t.view)
 
-    click('buy', t.editor)
+    click('buy', t.view)
 
     expect(vars()).toMatchObject({ cookies: 0, perClick: 2, cost: 15 })
   })
 
   it('pays out at the upgraded rate afterwards', () => {
-    const t = textEditor('')
+    const t = textScene('')
     start()
-    for (let i = 0; i < 10; i++) click('cookie', t.editor)
-    click('buy', t.editor)
+    for (let i = 0; i < 10; i++) click('cookie', t.view)
+    click('buy', t.view)
 
-    click('cookie', t.editor)
+    click('cookie', t.view)
 
     expect(vars().cookies).toBe(2)
   })
@@ -222,33 +221,33 @@ describe('clicker mechanics', () => {
   // step. The event queue is drained per step, so a rule that fired only once
   // per step would silently swallow every click but the first.
   it('pays out for every click that lands in a single step', () => {
-    const t = textEditor('')
+    const t = textScene('')
     start()
 
     emit('shape_clicked', { shapeId: 'a', action: 'cookie' })
     emit('shape_clicked', { shapeId: 'a', action: 'cookie' })
     emit('shape_clicked', { shapeId: 'a', action: 'cookie' })
-    runTriggerSystem(t.editor)
+    runTriggerSystem(t.view)
 
     expect(vars().cookies).toBe(3)
   })
 
   it('applies the IF condition to each event separately', () => {
-    const t = textEditor('')
+    const t = textScene('')
     start()
 
     // Only the two cookie clicks should pay out; the buy is unaffordable.
     emit('shape_clicked', { shapeId: 'a', action: 'cookie' })
     emit('shape_clicked', { shapeId: 'b', action: 'buy' })
     emit('shape_clicked', { shapeId: 'a', action: 'cookie' })
-    runTriggerSystem(t.editor)
+    runTriggerSystem(t.view)
 
     expect(vars()).toMatchObject({ cookies: 2, perClick: 1, cost: 10 })
   })
 
   // A burst must not let a once-per-run rule fire more than once.
   it('fires a once rule only once within a burst', () => {
-    const t = textEditor('')
+    const t = textScene('')
     useTriggerStore.getState().setVar('n', 0)
     setRules([{
       ...createDefaultRule('page:a'),
@@ -262,13 +261,13 @@ describe('clicker mechanics', () => {
     emit('ping', {})
     emit('ping', {})
     emit('ping', {})
-    runTriggerSystem(t.editor)
+    runTriggerSystem(t.view)
 
     expect(vars().n).toBe(1)
   })
 
   it('still fires a non-event rule exactly once per step', () => {
-    const t = textEditor('')
+    const t = textScene('')
     useTriggerStore.getState().setVar('n', 0)
     setRules([{
       ...createDefaultRule('page:a'),
@@ -278,8 +277,9 @@ describe('clicker mechanics', () => {
       actions: [{ type: 'set_var', variable: 'n', valueExpr: 'n + 1' }],
     }])
 
-    runTriggerSystem(t.editor)
+    runTriggerSystem(t.view)
 
     expect(vars().n).toBe(1)
   })
 })
+

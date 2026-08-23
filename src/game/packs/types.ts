@@ -1,4 +1,4 @@
-import type { Editor } from 'tldraw'
+import type { SceneView } from '../sceneView'
 import type { SpaceModel } from '../sceneConfig'
 
 /**
@@ -26,5 +26,5 @@ export interface SpacePack {
   destroy(): void
 
   /** Advance the model by one fixed simulation step. */
-  run(editor: Editor): void
+  run(view: SceneView): void
 }

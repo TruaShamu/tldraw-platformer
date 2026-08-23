@@ -1,5 +1,5 @@
-import type { Editor, TLPageId } from 'tldraw'
-import { toRichText, renderPlaintextFromRichText } from 'tldraw'
+import type { TLPageId } from 'tldraw'
+import type { SceneView } from './sceneView'
 import type { TriggerRule, IfClause, ActionClause } from './triggers'
 import { useTriggerStore, ruleAppliesToScene } from './triggers'
 import { useECS, COMPONENT_DEFAULTS } from './ecs'
@@ -10,7 +10,7 @@ import { startVN as vnStartVN, jumpToScene as vnJumpToScene } from './vnSystem'
 import {
   evaluateCondition as evalExpr, evaluateNumber, evaluate, interpolate,
 } from './expression'
-import { gameContext, resetExpressionClock, setExpressionEditor, setCurrentEvent } from './evalContext'
+import { gameContext, resetExpressionClock, setExpressionView, setCurrentEvent } from './evalContext'
 import { requestSceneChange, requestStopRun } from './runLifecycle'
 import { simNow } from './clock'
 import {
@@ -169,16 +169,15 @@ function checkWhen(rule: TriggerRule, touchSet: Set<string>, now: number): boole
 
 // ── Action executor ──
 
-function executeAction(action: ActionClause, editor: Editor) {
+function executeAction(action: ActionClause, view: SceneView) {
   const trigStore = useTriggerStore.getState()
   const ecsStore = useECS.getState()
 
   switch (action.type) {
     case 'destroy': {
       if (!action.targetId) break
-      const shape = editor.getShape(action.targetId as any)
-      if (shape) {
-        editor.deleteShape(shape.id)
+      if (view.getTransform(action.targetId)) {
+        view.destroy(action.targetId)
         ecsStore.removeEntity(action.targetId)
       }
       break
@@ -191,28 +190,24 @@ function executeAction(action: ActionClause, editor: Editor) {
       const x = action.spawnX ?? 400
       const y = action.spawnY ?? 200
 
-      // Create shape using same logic as PrefabPalette
-      if (prefab.shape.type === 'player') {
-        editor.createShape({ type: prefab.shape.type as any, x, y })
-      } else if (prefab.shape.type === 'collectible') {
-        editor.createShape({ type: prefab.shape.type as any, x, y })
-      } else {
-        editor.createShape({
+      // The custom shape types size themselves; only geo needs explicit props.
+      const isCustom = prefab.shape.type === 'player' || prefab.shape.type === 'collectible'
+      const newId = isCustom
+        ? view.create({ type: prefab.shape.type, x, y })
+        : view.create({
           type: 'geo',
           x, y,
+          w: prefab.shape.w,
+          h: prefab.shape.h,
           props: {
-            w: prefab.shape.w, h: prefab.shape.h,
-            color: prefab.shape.color as any,
-            fill: (prefab.shape.fill ?? 'solid') as any,
-            geo: (prefab.shape.geo ?? 'rectangle') as any,
+            color: prefab.shape.color,
+            fill: prefab.shape.fill ?? 'solid',
+            geo: prefab.shape.geo ?? 'rectangle',
           },
         })
-      }
 
       // Register components from prefab
-      const shapes = editor.getCurrentPageShapes()
-      const newShape = shapes[shapes.length - 1]
-      if (newShape && prefab.components) {
+      if (prefab.components) {
         const comps = JSON.parse(JSON.stringify(prefab.components))
         if (comps.patrol) {
           const dx = x - (comps.patrol.ax ?? 0)
@@ -222,7 +217,7 @@ function executeAction(action: ActionClause, editor: Editor) {
           comps.patrol.bx = (comps.patrol.bx ?? x) + dx
           comps.patrol.by = (comps.patrol.by ?? y) + dy
         }
-        ecsStore.setComponents(newShape.id, comps)
+        ecsStore.setComponents(newId, comps)
       }
       break
     }
@@ -244,9 +239,9 @@ function executeAction(action: ActionClause, editor: Editor) {
 
     case 'show_text': {
       const playerId = getPlayerId()
-      const shape = playerId ? editor.getShape(playerId as any) : null
-      const x = shape?.x ?? 200
-      const y = (shape?.y ?? 200) - 60
+      const t = playerId ? view.getTransform(playerId) : undefined
+      const x = t?.x ?? 200
+      const y = (t?.y ?? 200) - 60
       trigStore.addFloatingText(interpolate(action.text ?? '', gameContext), x, y, 2500)
       break
     }
@@ -255,14 +250,9 @@ function executeAction(action: ActionClause, editor: Editor) {
       if (!action.targetId) break
       const playerId = getPlayerId()
       if (!playerId) break
-      const target = editor.getShape(action.targetId as any)
+      const target = view.getTransform(action.targetId)
       if (!target) break
-      editor.updateShape({
-        id: playerId as any,
-        type: editor.getShape(playerId as any)!.type,
-        x: target.x,
-        y: target.y,
-      })
+      view.setPosition(playerId, target.x, target.y)
       break
     }
 
@@ -286,26 +276,11 @@ function executeAction(action: ActionClause, editor: Editor) {
 
     case 'set_text': {
       if (!action.targetId) break
-      const shape = editor.getShape(action.targetId as any)
-      if (!shape) break
-
-      const text = interpolate(action.text ?? '', gameContext)
-      const props = shape.props as Record<string, unknown>
-
-      // Rewriting only when the text actually differs keeps this out of the
-      // undo/redo history and off the render path on the vast majority of
-      // frames — this action is expected to run every frame from a
-      // var_changed rule.
-      // The shape type is a union here, so the props payload cannot be narrowed
-      // to a single shape's props. The runtime checks above guarantee the shape
-      // actually has the field being written.
-      if (typeof props.richText !== 'undefined') {
-        if (renderPlaintextFromRichText(editor, props.richText as never) === text) break
-        editor.updateShape({ id: shape.id, type: shape.type, props: { richText: toRichText(text) } } as any)
-      } else if (typeof props.text === 'string') {
-        if (props.text === text) break
-        editor.updateShape({ id: shape.id, type: shape.type, props: { text } } as any)
-      }
+      if (!view.getTransform(action.targetId)) break
+      // The adapter owns the text representation and skips the write when
+      // nothing changed — this action is expected to run every frame from a
+      // var_changed rule, so a no-op has to stay cheap.
+      view.setText(action.targetId, interpolate(action.text ?? '', gameContext))
       break
     }
 
@@ -355,7 +330,8 @@ function executeAction(action: ActionClause, editor: Editor) {
     }
 
     case 'start_vn': {
-      vnStartVN(editor)
+      // Deliberately no editor argument — see setVNAuthoringEditor.
+      vnStartVN()
       break
     }
 
@@ -378,14 +354,14 @@ let _triggerInitTime = 0
  * expression clock, error de-duplication, and timer baselines. Deliberately
  * touches no run-scoped state (gameVars, `_fired`).
  */
-function resetTriggerRuntimeCore(editor?: Editor | null) {
+function resetTriggerRuntimeCore(view?: SceneView | null) {
   _triggerInitTime = simNow()
   _reportedErrors.clear()
   resetExpressionClock()
   resetEvents()
   for (const name of CORE_EVENT_NAMES) noteEventName(name)
   setCurrentEvent(null)
-  if (editor !== undefined) setExpressionEditor(editor)
+  if (view !== undefined) setExpressionView(view)
 
   const store = useTriggerStore.getState()
   for (const rule of store.rules) {
@@ -403,9 +379,9 @@ function resetTriggerRuntimeCore(editor?: Editor | null) {
 }
 
 /** Run-scoped reset — also clears gameVars and once-per-run latches. */
-export function resetTriggerSystemRuntime(editor?: Editor | null) {
+export function resetTriggerSystemRuntime(view?: SceneView | null) {
   useTriggerStore.getState().resetRuntime()
-  resetTriggerRuntimeCore(editor)
+  resetTriggerRuntimeCore(view)
 }
 
 /**
@@ -413,22 +389,22 @@ export function resetTriggerSystemRuntime(editor?: Editor | null) {
  * scene while preserving gameVars, so state authored in one scene is readable
  * from the next.
  */
-export function resetTriggerSystemForScene(editor?: Editor | null) {
+export function resetTriggerSystemForScene(view?: SceneView | null) {
   useTriggerStore.getState().clearTransientState()
-  resetTriggerRuntimeCore(editor)
+  resetTriggerRuntimeCore(view)
 }
 
 
-export function initTriggerSystem(editor?: Editor) {
-  resetTriggerSystemRuntime(editor)
+export function initTriggerSystem(view?: SceneView) {
+  resetTriggerSystemRuntime(view)
   emit('game_start')
 }
 
-export function runTriggerSystem(editor: Editor) {
+export function runTriggerSystem(view: SceneView) {
   const store = useTriggerStore.getState()
   const now = simNow()
   const touchSet = getPlayerTouchSet()
-  const currentPageId = editor.getCurrentPageId()
+  const currentPageId = view.getSceneId() as TLPageId
 
   // Clean up expired floating texts
   store.clearExpiredTexts()
@@ -472,7 +448,7 @@ export function runTriggerSystem(editor: Editor) {
 
       // Fire! Execute all actions
       for (const action of rule.actions) {
-        executeAction(action, editor)
+        executeAction(action, view)
       }
       setCurrentEvent(null)
       fired = true

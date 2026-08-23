@@ -1,4 +1,4 @@
-import type { Editor } from 'tldraw'
+import type { SceneView, Transform } from '../sceneView'
 import type { Components } from '../ecs'
 import { useECS, queryEntities } from '../ecs'
 import {
@@ -22,41 +22,32 @@ import type { SpacePack } from './types'
 
 // ── Geometry helpers ──
 
-interface AABB {
-  x: number; y: number; w: number; h: number
-}
-
-function getBounds(editor: Editor, shapeId: string): AABB | null {
-  const shape = editor.getShape(shapeId as any)
-  if (!shape) return null
-  const geo = editor.getShapeGeometry(shape)
-  return { x: shape.x, y: shape.y, w: geo.bounds.width, h: geo.bounds.height }
-}
+/** An axis-aligned box. Identical to a `Transform`; named for what it is used for. */
+type AABB = Transform
 
 function overlaps(a: AABB, b: AABB): boolean {
   return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
 }
 
 function findRespawnPoint(
-  editor: Editor,
+  view: SceneView,
   entities: Record<string, Components>,
 ): { x: number, y: number } {
   for (const [rid, rc] of Object.entries(entities)) {
     if (rc.respawnPoint?.enabled) {
-      const rShape = editor.getShape(rid as any)
-      if (rShape) return { x: rShape.x, y: rShape.y }
+      const t = view.getTransform(rid)
+      if (t) return { x: t.x, y: t.y }
       break
     }
   }
   return { x: 100, y: 200 }
 }
 
-function teleport(editor: Editor, id: string, x: number, y: number) {
-  const shape = editor.getShape(id as any)
-  if (!shape) return
-  editor.updateShape({ id: shape.id, type: shape.type, x, y })
-  const geo = editor.getShapeGeometry(shape)
-  setBodyPosition(id, x, y, geo.bounds.width, geo.bounds.height)
+function teleport(view: SceneView, id: string, x: number, y: number) {
+  const t = view.getTransform(id)
+  if (!t) return
+  view.setPosition(id, x, y)
+  setBodyPosition(id, x, y, t.w, t.h)
 }
 
 // ── Deferred work ──
@@ -124,7 +115,7 @@ function inputSystem(entities: Record<string, Components>) {
 }
 
 /** Moves patrol entities along their path (kinematic) */
-function patrolSystem(editor: Editor, entities: Record<string, Components>) {
+function patrolSystem(view: SceneView, entities: Record<string, Components>) {
   for (const [id, c] of queryEntities(entities, 'patrol')) {
     const p = c.patrol!
     p.progress += p.speed * p.direction * 0.01
@@ -134,18 +125,18 @@ function patrolSystem(editor: Editor, entities: Record<string, Components>) {
     const nx = p.ax + (p.bx - p.ax) * p.progress
     const ny = p.ay + (p.by - p.ay) * p.progress
 
-    teleport(editor, id, nx, ny)
+    teleport(view, id, nx, ny)
   }
 }
 
 /** Checks player overlap with collectibles */
-function collectSystem(editor: Editor, entities: Record<string, Components>) {
+function collectSystem(view: SceneView, entities: Record<string, Components>) {
   const store = useECS.getState()
   const players = queryEntities(entities, 'input')
   const collisions = getActiveCollisions()
 
   for (const [pid] of players) {
-    const pBox = getBounds(editor, pid)
+    const pBox = view.getTransform(pid)
     if (!pBox) continue
 
     for (const [cid, c] of queryEntities(entities, 'collectible')) {
@@ -153,7 +144,7 @@ function collectSystem(editor: Editor, entities: Record<string, Components>) {
 
       // Check via p2 collisions or AABB fallback
       const hasCollision = collisions.has(`${pid}:${cid}`)
-      const cBox = getBounds(editor, cid)
+      const cBox = view.getTransform(cid)
       const hasOverlap = cBox && overlaps(pBox, cBox)
 
       if (hasCollision || hasOverlap) {
@@ -168,7 +159,7 @@ function collectSystem(editor: Editor, entities: Record<string, Components>) {
 }
 
 /** Checks player overlap with deadly entities */
-function deadlySystem(editor: Editor, entities: Record<string, Components>) {
+function deadlySystem(view: SceneView, entities: Record<string, Components>) {
   const store = useECS.getState()
   if (store.playerDead) return
 
@@ -176,7 +167,7 @@ function deadlySystem(editor: Editor, entities: Record<string, Components>) {
   const collisions = getActiveCollisions()
 
   for (const [pid, pc] of players) {
-    const pBox = getBounds(editor, pid)
+    const pBox = view.getTransform(pid)
     if (!pBox) continue
 
     // If player has health and is invincible, skip damage
@@ -187,11 +178,11 @@ function deadlySystem(editor: Editor, entities: Record<string, Components>) {
       if (did === pid) continue
 
       const hasCollision = collisions.has(`${pid}:${did}`)
-      const dBox = getBounds(editor, did)
+      const dBox = view.getTransform(did)
       const hasOverlap = dBox && overlaps(pBox, dBox)
 
       if (hasCollision || hasOverlap) {
-        const respawn = findRespawnPoint(editor, entities)
+        const respawn = findRespawnPoint(view, entities)
 
         if (health) {
           // Damage mode — reduce HP
@@ -214,7 +205,7 @@ function deadlySystem(editor: Editor, entities: Record<string, Components>) {
             playSound('death')
             schedule(() => {
               if (!canRunScheduled()) return
-              teleport(editor, pid, respawn.x, respawn.y)
+              teleport(view, pid, respawn.x, respawn.y)
             }, 300)
           }
         } else {
@@ -224,7 +215,7 @@ function deadlySystem(editor: Editor, entities: Record<string, Components>) {
           emit('player_died', { source: did, final: false })
           schedule(() => {
             if (!canRunScheduled()) return
-            teleport(editor, pid, respawn.x, respawn.y)
+            teleport(view, pid, respawn.x, respawn.y)
             store.setPlayerDead(false)
             emit('player_respawn', { x: respawn.x, y: respawn.y })
           }, 500)
@@ -249,44 +240,43 @@ function gateSystem(entities: Record<string, Components>) {
 }
 
 /** Respawn if fallen off map */
-function boundsSystem(editor: Editor, entities: Record<string, Components>) {
+function boundsSystem(view: SceneView, entities: Record<string, Components>) {
   for (const [id] of queryEntities(entities, 'input')) {
-    const shape = editor.getShape(id as any)
-    if (!shape) continue
-    if (shape.y > 2000) {
-      const respawn = findRespawnPoint(editor, entities)
-      teleport(editor, id, respawn.x, respawn.y)
+    const t = view.getTransform(id)
+    if (!t) continue
+    if (t.y > 2000) {
+      const respawn = findRespawnPoint(view, entities)
+      teleport(view, id, respawn.x, respawn.y)
       playSound('death')
     }
   }
 }
 
 /** Shooters fire parabolic projectiles at the player */
-function shooterSystem(editor: Editor, entities: Record<string, Components>) {
+function shooterSystem(view: SceneView, entities: Record<string, Components>) {
   const store = useECS.getState()
   const now = Date.now()
   const players = queryEntities(entities, 'input')
   if (players.length === 0) return
 
   const [pid] = players[0]
-  const playerShape = editor.getShape(pid as any)
-  if (!playerShape) return
+  const playerBox = view.getTransform(pid)
+  if (!playerBox) return
 
   for (const [id, c] of queryEntities(entities, 'shooter')) {
     const shooter = c.shooter!
     if (now - shooter.lastShot < shooter.interval) continue
     shooter.lastShot = now
 
-    const shape = editor.getShape(id as any)
-    if (!shape) continue
+    const t = view.getTransform(id)
+    if (!t) continue
 
-    const geo = editor.getShapeGeometry(shape)
-    const sx = shape.x + geo.bounds.width / 2
-    const sy = shape.y
+    const sx = t.x + t.w / 2
+    const sy = t.y
 
     // Aim at player with arc
-    const px = playerShape.x + 15
-    const py = playerShape.y + 15
+    const px = playerBox.x + 15
+    const py = playerBox.y + 15
     const dx = px - sx
     const dy = py - sy
     const dist = Math.sqrt(dx * dx + dy * dy)
@@ -298,21 +288,18 @@ function shooterSystem(editor: Editor, entities: Record<string, Components>) {
     const vx = Math.cos(launchAngle) * shooter.speed
     const vy = Math.sin(launchAngle) * shooter.speed
 
-    // Create fireball shape
+    // Create fireball
     playSound('shoot')
-    editor.createShape({
+    const fireball = view.create({
       type: 'geo',
       x: sx - 6,
       y: sy - 6,
-      props: { w: 12, h: 12, fill: 'solid', color: 'orange', geo: 'ellipse' },
+      w: 12,
+      h: 12,
+      props: { fill: 'solid', color: 'orange', geo: 'ellipse' },
     })
 
-    // Find the just-created shape (last geo shape created)
-    const allShapes = editor.getCurrentPageShapes()
-    const fireball = allShapes[allShapes.length - 1]
-    if (!fireball) continue
-
-    store.setComponents(fireball.id, {
+    store.setComponents(fireball, {
       velocity: { vx, vy },
       gravity: { strength: shooter.arcHeight, maxFall: 20 },
       deadly: { enabled: true },
@@ -322,22 +309,20 @@ function shooterSystem(editor: Editor, entities: Record<string, Components>) {
 }
 
 /** Clean up expired projectiles */
-function projectileSystem(editor: Editor, entities: Record<string, Components>) {
+function projectileSystem(view: SceneView, entities: Record<string, Components>) {
   const store = useECS.getState()
   const now = Date.now()
 
   for (const [id, c] of queryEntities(entities, 'projectile')) {
     const proj = c.projectile!
     // Despawn if expired or off screen
-    const shape = editor.getShape(id as any)
+    const t = view.getTransform(id)
     const expired = now - proj.spawnedAt > proj.lifetime
-    const offScreen = shape && (shape.y > 2000 || shape.x < -1000 || shape.x > 5000)
+    const offScreen = t && (t.y > 2000 || t.x < -1000 || t.x > 5000)
 
     if (expired || offScreen) {
       store.removeEntity(id)
-      if (shape) {
-        editor.deleteShape(shape.id)
-      }
+      view.destroy(id)
     }
   }
 }
@@ -363,25 +348,25 @@ export const continuous2dPack: SpacePack = {
     destroyPhysicsWorld()
   },
 
-  run(editor: Editor) {
+  run(view: SceneView) {
     const entities = useECS.getState().entities
 
     // Sync ECS → p2
-    syncEntitiesToPhysics(editor)
+    syncEntitiesToPhysics(view)
 
     // Run gameplay systems
     inputSystem(entities)
-    patrolSystem(editor, entities)
-    shooterSystem(editor, entities)
+    patrolSystem(view, entities)
+    shooterSystem(view, entities)
 
     // Step physics
-    stepPhysics(editor, FIXED_DT)
+    stepPhysics(view, FIXED_DT)
 
     // Post-physics systems
-    collectSystem(editor, entities)
-    deadlySystem(editor, entities)
+    collectSystem(view, entities)
+    deadlySystem(view, entities)
     gateSystem(entities)
-    boundsSystem(editor, entities)
-    projectileSystem(editor, entities)
+    boundsSystem(view, entities)
+    projectileSystem(view, entities)
   },
 }
